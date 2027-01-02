@@ -13,7 +13,8 @@
 // An inside's corners: a corner of radius r as smooth as its box has room for (corner.sl mb_sd_box), wholly smooth
 // (room 1.25 r or more), lies outside the circle of its R (1.25 r) about the same centre (a superellipse holds its
 // circle), so the circle's rounded rect is inside the shape; one less smooth eases into its edges (a capsule's end,
-// mb_capsule_tail) and is not cut so.
+// mb_capsule_tail) up to 1.4 room along the long side when long_half >= 1.4 room (the orthogonal tail is then 0), so
+// its straight middle alone is cut (zero-radius rect in mb_inside, 1.4 room reach in mb_pieces).
 
 #include <math.h>
 #include "invar_env.h"
@@ -91,34 +92,94 @@ static MBStrip mb_strip_meet(MBStrip a, MBStrip b) {
   return m;
 }
 
+// Whether a pixel coordinate is finite and small enough that float32 ULP <= 0.0625 px (<< MB_BAND_MARGIN)
+// and float-to-int conversions cannot overflow.
+static inline int mb_finite_px(float v) {
+  return isfinite(v) && fabsf(v) <= 1.0e6f;
+}
+
+static inline int mb_valid_scale(float s) {
+  return isfinite(s) && s >= 1.0e-3f && s <= 1.0e4f;
+}
+
+// Clamp a pixel coordinate symmetrically before float-to-int conversion to prevent C11 6.3.1.4 UB.
+static inline float mb_clamp_px_f(float v) {
+  return isfinite(v) ? fminf(fmaxf(v, -1.0e8f), 1.0e8f) : 0.0f;
+}
+
 // The inside of the box of instance `a` (its rect moved up by `up`, shrunk by `in`), in pixels: its corners as
-// corner.sl's mb_sd_box draws them (36-39), each wholly smooth or square; 0 where one is not.
+// corner.sl's mb_sd_box draws them (36-39), each wholly smooth, circular, or square; for a capsule or quasi-capsule
+// (0 <= s < 1) with long_half >= 1.4 * room, returns only its straight middle (zero radii) inset past each corner's
+// reach; 0 where no safe inside exists (e.g. a pure circle or short capsule with long_half < 1.4 * room).
 static int mb_inside(const float *a, float up, float in, float scale, MBRound *o) {
+  if (!mb_valid_scale(scale) || !isfinite(up) || !isfinite(in)) return 0;
+  if (!isfinite(a[0]) || !isfinite(a[1]) || !isfinite(a[2]) || !isfinite(a[3])) return 0;
+  for (int i = 0; i < 4; i++) {
+    if (!isfinite(a[36 + i])) return 0;
+  }
+  float bx0 = a[0] * scale, bx1 = (a[0] + a[2]) * scale;
+  float by0 = (a[1] - up) * scale, by1 = (a[1] - up + a[3]) * scale;
+  if (!mb_finite_px(bx0) || !mb_finite_px(bx1) || !mb_finite_px(by0) || !mb_finite_px(by1)) return 0;
   float hw = a[2] * 0.5f, hh = a[3] * 0.5f;
   float room = fminf(hw, hh);
   if (room <= in) return 0;
+  int has_capsule = 0;
+  float reach[4];
   for (int i = 0; i < 4; i++) {
     float raw = a[36 + i];
     if (raw < 0.0f) {
       float rr = fminf(-raw, room);
       o->r[i] = rr * scale;
+      reach[i] = rr;
       continue;
     }
     float rr = fminf(raw, room);
-    if (rr <= 0) {
-      o->r[i] = 0;
+    if (rr <= 0.0f) {
+      o->r[i] = 0.0f;
+      reach[i] = 0.0f;
       continue;
     }
     // (corner.sl mb_smoothness: wholly smooth, R a quarter longer)
-    if (room - rr < 0.25f * rr) return 0;
-    o->r[i] = fminf(rr * 1.25f, room) * scale;
+    if (room - rr < 0.25f * rr) {
+      // (corner.sl mb_sd_corner: rr_eff = min(rr * (1 + 0.25 * s), room) = room, tail ends at 1.4 * room along the
+      // long edge; requiring long_half >= 1.4 * room also forces mb_smoothness(room, long_half) == 1 so the
+      // orthogonal mb_capsule_tail is identically 0)
+      float long_half = fmaxf(hw, hh);
+      if (hw == hh || long_half < 1.4f * room) return 0;
+      has_capsule = 1;
+      o->r[i] = 0.0f;
+      reach[i] = 1.4f * room;
+      continue;
+    }
+    float R = fminf(rr * 1.25f, room);
+    o->r[i] = R * scale;
+    reach[i] = R;
   }
-  o->x0 = a[0] * scale;
-  o->y0 = (a[1] - up) * scale;
-  o->x1 = (a[0] + a[2]) * scale;
-  o->y1 = (a[1] - up + a[3]) * scale;
-  // shrunk by `in` (points): its corners' circles too
   float t = in * scale;
+  if (has_capsule) {
+    o->r[0] = o->r[1] = o->r[2] = o->r[3] = 0.0f;
+    if (hw > hh) {
+      float left_in = fmaxf(reach[0], reach[3]) * scale;
+      float right_in = fmaxf(reach[1], reach[2]) * scale;
+      o->x0 = bx0 + fmaxf(left_in, t);
+      o->x1 = bx1 - fmaxf(right_in, t);
+      o->y0 = by0 + t;
+      o->y1 = by1 - t;
+    } else {
+      float top_in = fmaxf(reach[0], reach[1]) * scale;
+      float bot_in = fmaxf(reach[2], reach[3]) * scale;
+      o->x0 = bx0 + t;
+      o->x1 = bx1 - t;
+      o->y0 = by0 + fmaxf(top_in, t);
+      o->y1 = by1 - fmaxf(bot_in, t);
+    }
+    return o->x0 < o->x1 && o->y0 < o->y1;
+  }
+  o->x0 = bx0;
+  o->y0 = by0;
+  o->x1 = bx1;
+  o->y1 = by1;
+  // shrunk by `in` (points): its corners' circles too
   o->x0 += t; o->y0 += t; o->x1 -= t; o->y1 -= t;
   for (int i = 0; i < 4; i++) o->r[i] = fmaxf(o->r[i] - t, 0);
   return o->x0 < o->x1 && o->y0 < o->y1;
@@ -149,16 +210,22 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
   float grow = kind == 2 ? (a[7] * 3.0f + (a[20] <= -2.5f ? 14.0f : 2.0f))
              : (kind == 0 && mb_is_popover_arrow(a)) ? 14.0f
              : (kind == 0 && mb_is_tail_bubble(a)) ? 9.0f : 1.0f;
-  MBStrip whole = mb_strip((int)floorf((a[0] - grow) * scale), (int)floorf((a[1] - grow) * scale),
-                           (int)ceilf((a[0] + a[2] + grow) * scale), (int)ceilf((a[1] + a[3] + grow) * scale));
+  MBStrip whole = mb_strip((int)floorf(mb_clamp_px_f((a[0] - grow) * scale)),
+                           (int)floorf(mb_clamp_px_f((a[1] - grow) * scale)),
+                           (int)ceilf(mb_clamp_px_f((a[0] + a[2] + grow) * scale)),
+                           (int)ceilf(mb_clamp_px_f((a[1] + a[3] + grow) * scale)));
   if (a[35] < 0.5f) {
     // (its square cut, hard; the rect of its rounded shape, a pixel round it for its covered edge)
-    MBStrip clip = mb_strip((int)floorf(fmaxf(a[16] * scale, -1e8f)), (int)floorf(fmaxf(a[17] * scale, -1e8f)),
-                            (int)ceilf(fminf(a[18] * scale, 1e8f)), (int)ceilf(fminf(a[19] * scale, 1e8f)));
+    MBStrip clip = mb_strip((int)floorf(mb_clamp_px_f(a[16] * scale)),
+                            (int)floorf(mb_clamp_px_f(a[17] * scale)),
+                            (int)ceilf(mb_clamp_px_f(a[18] * scale)),
+                            (int)ceilf(mb_clamp_px_f(a[19] * scale)));
     whole = mb_strip_meet(whole, clip);
     if (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f) {
-      MBStrip rclip = mb_strip((int)floorf(fmaxf(a[60] * scale, -1e8f)) - 1, (int)floorf(fmaxf(a[61] * scale, -1e8f)) - 1,
-                               (int)ceilf(fminf(a[62] * scale, 1e8f)) + 1, (int)ceilf(fminf(a[63] * scale, 1e8f)) + 1);
+      MBStrip rclip = mb_strip((int)floorf(mb_clamp_px_f(a[60] * scale)) - 1,
+                               (int)floorf(mb_clamp_px_f(a[61] * scale)) - 1,
+                               (int)ceilf(mb_clamp_px_f(a[62] * scale)) + 1,
+                               (int)ceilf(mb_clamp_px_f(a[63] * scale)) + 1);
       whole = mb_strip_meet(whole, rclip);
     }
   }
@@ -173,11 +240,29 @@ static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
 // flat pipeline: the same colour, nothing worked out), the outer pieces round it as before (MyGo's gpu/corners.go).
 // Into `out` as mb_bands.
 static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STRIPS]) {
+  if (!mb_valid_scale(scale)) return -1;
+  if (!isfinite(a[0]) || !isfinite(a[1]) || !isfinite(a[2]) || !isfinite(a[3]) ||
+      !isfinite(a[4]) || !isfinite(a[6])) return -1;
+  if (!isfinite(a[16]) || !isfinite(a[17]) || !isfinite(a[18]) || !isfinite(a[19])) return -1;
+  for (int k = 0; k < 4; k++) {
+    if (!isfinite(a[36 + k]) || !isfinite(a[24 + k]) || !isfinite(a[28 + k]) ||
+        !isfinite(a[44 + k]) || !isfinite(a[48 + k])) return -1;
+  }
+  float x0 = a[0] * scale, y0 = a[1] * scale, x1 = (a[0] + a[2]) * scale, y1 = (a[1] + a[3]) * scale;
+  if (!mb_finite_px(x0) || !mb_finite_px(y0) || !mb_finite_px(x1) || !mb_finite_px(y1)) return -1;
   // Reject negative outer clip radii (clip_out rounded exclusion), fades, and external clip from rotated ancestor (slot 35).
   if (a[44] < 0.0f || a[45] < 0.0f || a[46] < 0.0f || a[47] < 0.0f) return -1;
   if (a[53] != 0 || a[55] != 0 || a[57] != 0 || a[59] != 0 || a[35] > 0.5f) return -1;
   int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
   int has_orc = (a[44] > 0.0f || a[45] > 0.0f || a[46] > 0.0f || a[47] > 0.0f);
+  if (has_rc) {
+    for (int k = 0; k < 4; k++)
+      if (!isfinite(a[60 + k]) || !mb_finite_px(a[60 + k] * scale)) return -1;
+  }
+  if (has_orc) {
+    for (int k = 0; k < 4; k++)
+      if (!isfinite(a[40 + k]) || !mb_finite_px(a[40 + k] * scale)) return -1;
+  }
   int tail = mb_is_tail_bubble(a);
   // sd_bubble_shape places the tail at bottom-right (corner 2) for pad_w == -1, bottom-left (corner 3) for pad_w == -2.
   int tail_c = tail ? (a[23] > -1.5f ? 2 : 3) : -1;
@@ -204,26 +289,36 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
       R[i] = 0;
       continue;
     }
-    if (room - rr < 0.25f * rr) return -1;
+    if (room - rr < 0.25f * rr) {
+      // (corner.sl mb_sd_corner: capsule tail reaches 1.4 * room when long_half >= 1.4 * room; unclipped by room so
+      // short-axis reach crosses the midline and only the straight middle becomes flat)
+      float long_half = fmaxf(hw, hh);
+      if (hw == hh || long_half < 1.4f * room) return -1;
+      R[i] = 1.4f * room * scale + m;
+      continue;
+    }
     R[i] = fminf(rr * 1.25f, room) * scale;
   }
-  float x0 = a[0] * scale, y0 = a[1] * scale, x1 = (a[0] + a[2]) * scale, y1 = (a[1] + a[3]) * scale;
   // within its square cut (its pixels' middles strictly inside) and its rounded shapes' rects (by margin), and `to`
   MBStrip in = mb_strip_meet(
-      mb_strip((int)ceilf(fmaxf(a[16] * scale, -1e8f) + 1.0f), (int)ceilf(fmaxf(a[17] * scale, -1e8f) + 1.0f),
-               (int)floorf(fminf(a[18] * scale, 1e8f) - 1.0f), (int)floorf(fminf(a[19] * scale, 1e8f) - 1.0f)),
+      mb_strip((int)ceilf(mb_clamp_px_f(a[16] * scale) + 1.0f), (int)ceilf(mb_clamp_px_f(a[17] * scale) + 1.0f),
+               (int)floorf(mb_clamp_px_f(a[18] * scale) - 1.0f), (int)floorf(mb_clamp_px_f(a[19] * scale) - 1.0f)),
       to);
   if (has_rc) {
-    MBStrip rin = mb_strip((int)ceilf(fmaxf(a[60] * scale, -1e8f) + m), (int)ceilf(fmaxf(a[61] * scale, -1e8f) + m),
-                           (int)floorf(fminf(a[62] * scale, 1e8f) - m), (int)floorf(fminf(a[63] * scale, 1e8f) - m));
+    MBStrip rin = mb_strip((int)ceilf(a[60] * scale + m), (int)ceilf(a[61] * scale + m),
+                           (int)floorf(a[62] * scale - m), (int)floorf(a[63] * scale - m));
     in = mb_strip_meet(in, rin);
   }
   if (has_orc) {
-    MBStrip oin = mb_strip((int)ceilf(fmaxf(a[40] * scale, -1e8f) + m), (int)ceilf(fmaxf(a[41] * scale, -1e8f) + m),
-                           (int)floorf(fminf(a[42] * scale, 1e8f) - m), (int)floorf(fminf(a[43] * scale, 1e8f) - m));
+    MBStrip oin = mb_strip((int)ceilf(a[40] * scale + m), (int)ceilf(a[41] * scale + m),
+                           (int)floorf(a[42] * scale - m), (int)floorf(a[43] * scale - m));
     in = mb_strip_meet(in, oin);
   }
   float edge_in = bw * scale + m;
+  if (bw >= room || !mb_finite_px(edge_in)) return -1;
+  for (int i = 0; i < 4; i++) {
+    if (!mb_finite_px(R[i])) return -1;
+  }
   int c0 = whole.x0, c5 = whole.x1, r0 = whole.y0, r5 = whole.y1;
   int c1 = (int)ceilf(x0 + edge_in), c4 = (int)floorf(x1 - edge_in), r1 = (int)ceilf(y0 + edge_in),
       r4 = (int)floorf(y1 - edge_in);
@@ -238,12 +333,14 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
   // tighten the flat cross past any rounded clip corners (same conservative corner-box reach as mb_sd_clip)
   if (has_rc) {
     float lc[4];
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 4; k++) {
       lc[k] = a[24 + k] > 0.0f ? a[24 + k] * (a[28 + k] >= 1.0f ? 1.25f : 1.75f) * scale + m : 0.0f;
-    int cc2 = (int)ceilf(fmaxf(a[60] * scale, -1e8f) + fmaxf(lc[0], lc[3]));
-    int cc3 = (int)floorf(fminf(a[62] * scale, 1e8f) - fmaxf(lc[1], lc[2]));
-    int cr2 = (int)ceilf(fmaxf(a[61] * scale, -1e8f) + fmaxf(lc[0], lc[1]));
-    int cr3 = (int)floorf(fminf(a[63] * scale, 1e8f) - fmaxf(lc[2], lc[3]));
+      if (!mb_finite_px(lc[k])) return -1;
+    }
+    int cc2 = (int)ceilf(a[60] * scale + fmaxf(lc[0], lc[3]));
+    int cc3 = (int)floorf(a[62] * scale - fmaxf(lc[1], lc[2]));
+    int cr2 = (int)ceilf(a[61] * scale + fmaxf(lc[0], lc[1]));
+    int cr3 = (int)floorf(a[63] * scale - fmaxf(lc[2], lc[3]));
     if (cc2 > c2) c2 = cc2;
     if (cc3 < c3) c3 = cc3;
     if (cr2 > r2) r2 = cr2;
@@ -251,12 +348,14 @@ static int mb_pieces(const float *a, float scale, MBStrip to, MBStrip out[MB_STR
   }
   if (has_orc) {
     float olc[4];
-    for (int k = 0; k < 4; k++)
+    for (int k = 0; k < 4; k++) {
       olc[k] = a[44 + k] > 0.0f ? a[44 + k] * (a[48 + k] >= 1.0f ? 1.25f : 1.75f) * scale + m : 0.0f;
-    int oc2 = (int)ceilf(fmaxf(a[40] * scale, -1e8f) + fmaxf(olc[0], olc[3]));
-    int oc3 = (int)floorf(fminf(a[42] * scale, 1e8f) - fmaxf(olc[1], olc[2]));
-    int or2 = (int)ceilf(fmaxf(a[41] * scale, -1e8f) + fmaxf(olc[0], olc[1]));
-    int or3 = (int)floorf(fminf(a[43] * scale, 1e8f) - fmaxf(olc[2], olc[3]));
+      if (!mb_finite_px(olc[k])) return -1;
+    }
+    int oc2 = (int)ceilf(a[40] * scale + fmaxf(olc[0], olc[3]));
+    int oc3 = (int)floorf(a[42] * scale - fmaxf(olc[1], olc[2]));
+    int or2 = (int)ceilf(a[41] * scale + fmaxf(olc[0], olc[1]));
+    int or3 = (int)floorf(a[43] * scale - fmaxf(olc[2], olc[3]));
     if (oc2 > c2) c2 = oc2;
     if (oc3 < c3) c3 = oc3;
     if (or2 > r2) r2 = or2;
@@ -303,32 +402,69 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
     off = e && e[0] == '0';
   }
   if (off) return -1;
+  if (!mb_valid_scale(scale)) return -1;
   const float *a = f + (size_t)i * MB_BAND_INST;
+  if (!isfinite(a[0]) || !isfinite(a[1]) || !isfinite(a[2]) || !isfinite(a[3]) ||
+      !isfinite(a[16]) || !isfinite(a[17]) || !isfinite(a[18]) || !isfinite(a[19])) return -1;
+  if (!mb_finite_px(a[0] * scale) || !mb_finite_px((a[0] + a[2]) * scale) ||
+      !mb_finite_px(a[1] * scale) || !mb_finite_px((a[1] + a[3]) * scale)) return -1;
   int kind = (int)(a[5] + 0.5f);
   // (nothing turned: its strips are where it is laid out; no ground under bare adaptive words, slot 23 < 0 except tail bubbles)
   int tail = (kind == 0) && mb_is_tail_bubble(a);
   if (a[32] != 0 || a[20] != 0 || (a[23] < 0 && !tail)) return -1;
   MBRound hole;
+  int has_rc = 0;
+  float rc_bx0 = 0.0f, rc_by0 = 0.0f, rc_bx1 = 0.0f, rc_by1 = 0.0f;
+  float rc_x0 = 0.0f, rc_y0 = 0.0f, rc_x1 = 0.0f, rc_y1 = 0.0f;
+  float rc_lc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  const float m = MB_BAND_MARGIN;
   if (kind == 2) {
+    if (!isfinite(a[7]) || a[7] < 0.0f || !mb_finite_px((a[7] * 3.0f + 2.0f) * scale)) return -1;
     // (inside its box alone, an inset shadow: drawn whole)
     if (a[12] < -0.5f) return -1;
     if (a[12] > 0.5f) {
       // only outside its box, 13 above it: nothing inside the box
-      if (!mb_inside(a, a[13], 0, scale, &hole)) return -1;
+      if (!isfinite(a[13]) || !mb_inside(a, a[13], 0, scale, &hole)) return -1;
     } else {
       // under the box drawn right after it, opaque: what it writes inside that box written over whole (alpha 1,
-      // cover 1: a clip of straight edges, no outer clip of either sign, not cut by a turned ancestor's clip, nothing
-      // fading), no notch, tail, or bare adaptive ink. A border not opaque (translucent, or a cutout: 15 below 0) lets
-      // the shadow through only on the border: inside it by its width (inner 1, with a 1 and cover 1) the box writes
-      // (col.rgb, 1) whatever the border, so the hole is the box less its border (an opaque one keeps the whole box)
+      // cover 1: hard square clip, and under a shared rounded clip only inside its guaranteed cover == 1 region;
+      // no outer clip of either sign, not cut by a turned ancestor's clip, nothing fading), no notch, tail, or bare
+      // adaptive ink. A border not opaque (translucent, or a cutout: 15 below 0) lets the shadow through only on the
+      // border: inside it by its width (inner 1, with a 1 and cover 1) the box writes (col.rgb, 1) whatever the
+      // border, so the hole is the box less its border (an opaque one keeps the whole box)
       if (i + 1 >= count) return -1;
       const float *b = a + MB_BAND_INST;
       if ((int)(b[5] + 0.5f) != 0 || b[20] != 0 || b[11] != 1.0f || b[22] > 0 || b[23] < 0) return -1;
       if (!mb_cut_alike(a, b)) return -1;
       if (b[35] > 0.5f) return -1;
-      for (int k = 0; k < 4; k++)
-        if (b[24 + k] > 0 || b[44 + k] != 0) return -1;
+      for (int k = 0; k < 4; k++) {
+        if (b[44 + k] != 0) return -1;
+        if (!isfinite(b[24 + k]) || !isfinite(b[28 + k])) return -1;
+      }
       if (b[53] != 0 || b[55] != 0 || b[57] != 0 || b[59] != 0) return -1;
+      has_rc = (b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f);
+      if (has_rc) {
+        for (int k = 0; k < 4; k++)
+          if (!isfinite(b[60 + k])) return -1;
+        rc_bx0 = b[60] * scale;
+        rc_by0 = b[61] * scale;
+        rc_bx1 = b[62] * scale;
+        rc_by1 = b[63] * scale;
+        if (!mb_finite_px(rc_bx0) || !mb_finite_px(rc_by0) || !mb_finite_px(rc_bx1) || !mb_finite_px(rc_by1)) return -1;
+        rc_x0 = rc_bx0 + m;
+        rc_y0 = rc_by0 + m;
+        rc_x1 = rc_bx1 - m;
+        rc_y1 = rc_by1 - m;
+        if (!(rc_x0 < rc_x1 && rc_y0 < rc_y1)) return -1;
+        for (int k = 0; k < 4; k++) {
+          // Require <= -0.5f for the 1.0f circular factor so tiny negative values (which SNORM16 rounds to 0 on
+          // GLES3/D3D11) stay protected by the 1.75f branch.
+          rc_lc[k] = b[24 + k] > 0.0f
+              ? b[24 + k] * (b[28 + k] <= -0.5f ? 1.0f : (b[28 + k] >= 1.0f ? 1.25f : 1.75f)) * scale + m
+              : 0.0f;
+          if (!mb_finite_px(rc_lc[k])) return -1;
+        }
+      }
       float border_in = (b[6] > 0.0f && b[15] != 1.0f) ? b[6] : 0.0f;
       if (!mb_inside(b, 0, border_in, scale, &hole)) return -1;
     }
@@ -347,22 +483,24 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
   }
   MBStrip whole = mb_whole(a, kind, scale, to);
   if (mb_strip_area(whole) <= MB_BAND_COST) return -1;
-  const float m = MB_BAND_MARGIN;
   int top = whole.y0, bottom = whole.y1;
-  int hTop = (int)ceilf(hole.y0 + m), hBottom = (int)floorf(hole.y1 - m);
+  int hTop = (int)ceilf(has_rc ? fmaxf(hole.y0 + m, rc_y0) : hole.y0 + m);
+  int hBottom = (int)floorf(has_rc ? fminf(hole.y1 - m, rc_y1) : hole.y1 - m);
   float rTop = fmaxf(hole.r[0], hole.r[1]), rBottom = fmaxf(hole.r[2], hole.r[3]);
   // what bands could leave out at most: the hole's rectangle; a hole takes four draw calls or more, three more than
   // drawing whole
-  MBStrip hr = mb_strip((int)ceilf(hole.x0 + m), hTop, (int)floorf(hole.x1 - m), hBottom);
+  int hLeft = (int)ceilf(has_rc ? fmaxf(hole.x0 + m, rc_x0) : hole.x0 + m);
+  int hRight = (int)floorf(has_rc ? fminf(hole.x1 - m, rc_x1) : hole.x1 - m);
+  MBStrip hr = mb_strip(hLeft, hTop, hRight, hBottom);
   if (mb_strip_area(mb_strip_meet(whole, hr)) <= 2 * MB_BAND_COST) return -1;
-  int mTop = hTop + (int)ceilf(rTop), mBottom = hBottom - (int)ceilf(rBottom);
-  if (mTop > mBottom) mTop = mBottom = (mTop + mBottom) / 2;
-#define MB_CLAMP(y) ((y) < top ? top : (y) > bottom ? bottom : (y))
-  hTop = MB_CLAMP(hTop);
-  hBottom = MB_CLAMP(hBottom);
-  mTop = MB_CLAMP(mTop);
-  mBottom = MB_CLAMP(mBottom);
+  int mTop = (int)ceilf(hole.y0 + m + rTop), mBottom = (int)floorf(hole.y1 - m - rBottom);
+#define MB_CLAMP(y, lo, hi) ((y) < (lo) ? (lo) : (y) > (hi) ? (hi) : (y))
+  hTop = MB_CLAMP(hTop, top, bottom);
+  hBottom = MB_CLAMP(hBottom, top, bottom);
+  mTop = MB_CLAMP(mTop, hTop, hBottom);
+  mBottom = MB_CLAMP(mBottom, hTop, hBottom);
 #undef MB_CLAMP
+  if (mTop > mBottom) mTop = mBottom = (mTop + mBottom) / 2;
   MBStrip tryb[MB_STRIPS];
   long best = mb_strip_area(whole) + MB_BAND_COST, last = -1;
   int found = -1;
@@ -393,10 +531,21 @@ static int mb_bands(const float *f, int32_t i, int32_t count, float scale, MBStr
       if (y0 >= hTop && y1 <= hBottom) {
         float l, r;
         if (mb_round_narrowest(&hole, (float)y0, (float)y1, m, &l, &r)) {
-          hl = (int)ceilf(l);
-          hrr = (int)floorf(r);
-          if (hl < whole.x0) hl = whole.x0;
-          if (hrr > whole.x1) hrr = whole.x1;
+          if (has_rc) {
+            float cl = rc_x0, cr = rc_x1;
+            if ((float)y0 < rc_by0 + rc_lc[0]) cl = fmaxf(cl, rc_bx0 + rc_lc[0]);
+            if ((float)y1 > rc_by1 - rc_lc[3]) cl = fmaxf(cl, rc_bx0 + rc_lc[3]);
+            if ((float)y0 < rc_by0 + rc_lc[1]) cr = fminf(cr, rc_bx1 - rc_lc[1]);
+            if ((float)y1 > rc_by1 - rc_lc[2]) cr = fminf(cr, rc_bx1 - rc_lc[2]);
+            l = fmaxf(l, cl);
+            r = fminf(r, cr);
+          }
+          if (l < r) {
+            hl = (int)ceilf(l);
+            hrr = (int)floorf(r);
+            if (hl < whole.x0) hl = whole.x0;
+            if (hrr > whole.x1) hrr = whole.x1;
+          }
         }
       }
       MBStrip st[2];

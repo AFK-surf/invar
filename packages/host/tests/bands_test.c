@@ -1,8 +1,9 @@
 // Unit tests for packages/host/native/bands.h:
-// Verifies strip/piece splitting safely handles tailed bubbles (a[23] == -1/-2 with a[21..22] == 0)
-// and filled+bordered rects (positive and negative cutout borders) without clipping protruding tails
-// or border curves, while adaptive-ink instances, hollow tailed rings, and shadows with a[23] < 0 draw whole.
+// Verifies strip/piece splitting safely handles tailed bubbles (a[23] == -1/-2 with a[21..22] == 0),
+// filled+bordered rects (positive and negative cutout borders), shared rounded-clip shadow holes,
+// and capsule / quasi-capsule straight middles, backed by an exact corner.sl CPU per-pixel reference oracle.
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -442,6 +443,640 @@ static void test_shadow_under_box_with_border_not_opaque(void) {
   }
 }
 
+// Exact C port of packages/host/native/corner.sl (mb_sd_box / mb_sd_clip) and mb_qpx quantization
+// for verifying every carved-out and flat pixel emitted by mb_bands / mb_pieces.
+static float ref_clampf(float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); }
+
+static float ref_smoothness(float r, float room) {
+  return r <= 0.0f ? 0.0f : ref_clampf((room - r) / (0.25f * r), 0.0f, 1.0f);
+}
+
+static float ref_capsule_room(float ha, float rr) {
+  return fminf((ha - rr) / (0.4f * rr), 1.0f);
+}
+
+static float ref_capsule_ease(float u, float k) {
+  float u0 = 1.0f - 0.675f * k;
+  float u1 = 1.0f + 0.4f * k;
+  if (k <= 0.0f || u <= u0 || u >= u1) return 0.0f;
+  float h = u1 - u0;
+  float t = (u - u0) / h;
+  float t2 = t * t, t3 = t2 * t, t4 = t3 * t;
+  float m = 1.0f - t, m2 = m * m;
+  float s = sqrtf(u0 * (2.0f - u0));
+  float v = 1.0f - u0;
+  float s3 = s * s * s;
+  float c0 = 1.0f - s;
+  float c1 = -v / s * h;
+  float c2 = h * h / s3;
+  float c3 = -3.0f * v * h * h * h / (s3 * s * s);
+  float w0 = 1.0f - t4 * (35.0f - 84.0f * t + 70.0f * t2 - 20.0f * t3);
+  float w1 = t - t4 * (20.0f - 45.0f * t + 36.0f * t2 - 10.0f * t3);
+  float w2 = (t2 - t4 * (10.0f - 20.0f * t + 15.0f * t2 - 4.0f * t3)) / 2.0f;
+  float w3 = (t3 - t4 * (4.0f - 6.0f * t + 4.0f * t2 - t3)) / 6.0f;
+  float eased = c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + k * k * sqrtf(k) * t4 * m2 * m2;
+  float circ = u < 1.0f ? 1.0f - sqrtf(u * (2.0f - u)) : 0.0f;
+  return eased - circ;
+}
+
+static float ref_corner_shape(float px, float py, float hx, float hy, float r, float s, float band) {
+  float R = fminf(r * (1.0f + 0.25f * s), fminf(hx, hy));
+  float qx = fabsf(px) - hx + R;
+  float qy = fabsf(py) - hy + R;
+  float mx = fmaxf(qx, 0.0f);
+  float my = fmaxf(qy, 0.0f);
+  float l = sqrtf(mx * mx + my * my);
+  if (s <= 0.0f || fminf(mx, my) <= 0.0f || l <= R - band || l >= 1.107f * R + band)
+    return l + fminf(fmaxf(qx, qy), 0.0f) - R;
+  float hi = fmaxf(mx, my);
+  float t = fminf(mx, my) / hi;
+  if (s >= 1.0f) {
+    float A = 1.0000098f + t * (-0.00106380035f + t * (0.0390446602f + t * (1.21491043f + t * (-1.49650831f + t * (1.90947795f + t * (-2.77580972f + t * (2.11536546f + t * -0.591224537f)))))));
+    float B = 1.00001404f + t * (-0.00136262193f + t * (0.039570688f + t * (0.648050719f + t * (-0.725922772f + t * (0.327888394f + t * (-0.914717465f + t * (1.13728689f + t * -0.403984265f)))))));
+    return hi * A - R * B;
+  }
+  float n = 2.0f + 0.8284271247461903f * s;
+  float tn1 = powf(t, n - 1.0f);
+  float tn = tn1 * t;
+  float u = powf(1.0f + tn, 1.0f / n);
+  return (hi * u - R) * (1.0f + tn) / (u * sqrtf(1.0f + tn1 * tn1));
+}
+
+static float ref_capsule_tail(float along, float across, float ha, float hc, float rr) {
+  float k = ref_capsule_room(ha, rr);
+  float tight = 1.0f - ref_smoothness(rr, hc);
+  if (k <= 0.0f || tight <= 0.0f) return 0.0f;
+  float e = ref_capsule_ease((ha - along) / rr, k);
+  if (e == 0.0f) return 0.0f;
+  float qa = along - ha + rr;
+  float qc = across - hc + rr;
+  float ma = fmaxf(qa, 0.0f);
+  float mc = fmaxf(qc, 0.0f);
+  float l = sqrtf(ma * ma + mc * mc);
+  float n = l > 0.0f ? mc / l : (qc >= qa ? 1.0f : 0.0f);
+  return tight * e * rr * n;
+}
+
+static float ref_sd_corner(float px, float py, float hx, float hy, float r, float s, float band) {
+  if (s < 0.0f) return ref_corner_shape(px, py, hx, hy, r, 0.0f, band);
+  float d = ref_corner_shape(px, py, hx, hy, r, s, band);
+  float rr = fminf(r * (1.0f + 0.25f * s), fminf(hx, hy));
+  if (s >= 1.0f || rr <= 0.0f) return d;
+  float ax = fabsf(px), ay = fabsf(py);
+  return d + (1.0f - s) * (ref_capsule_tail(ax, ay, hx, hy, rr) + ref_capsule_tail(ay, ax, hy, hx, rr));
+}
+
+static float ref_corner_of(float px, float py, const float r[4]) {
+  return px < 0.0f ? (py < 0.0f ? r[0] : r[3]) : (py < 0.0f ? r[1] : r[2]);
+}
+
+static float ref_clip_corner(float px, float py, float kx, float ky, float ix, float iy,
+                             float hx, float hy, float r, float s, float band) {
+  float R = r * (1.0f + 0.25f * fmaxf(s, 0.0f));
+  float hvx = fmaxf(hx, R), hvy = fmaxf(hy, R);
+  float rx = fmaxf(hvx - (px - kx) * ix, 0.0f);
+  float ry = fmaxf(hvy - (py - ky) * iy, 0.0f);
+  return ref_sd_corner(rx, ry, hvx, hvy, r, s, band);
+}
+
+static float ref_sd_clip(float px, float py, const float c[4], const float r[4], const float s[4], float band) {
+  float hx = fmaxf((c[2] - c[0]) * 0.5f, 0.0f);
+  float hy = fmaxf((c[3] - c[1]) * 0.5f, 0.0f);
+  float qx = fabsf(px - (c[0] + hx)) - hx;
+  float qy = fabsf(py - (c[1] + hy)) - hy;
+  float mx = fmaxf(qx, 0.0f), my = fmaxf(qy, 0.0f);
+  float d = sqrtf(mx * mx + my * my) + fminf(fmaxf(qx, qy), 0.0f);
+  float tlx = px - c[0], tly = py - c[1];
+  float brx = c[2] - px, bry = c[3] - py;
+  if (r[0] > 0.0f) {
+    float l = r[0] * (s[0] < 0.0f ? 1.0f : (s[0] >= 1.0f ? 1.25f : 1.75f));
+    if (tlx < l && tly < l) d = fmaxf(d, ref_clip_corner(px, py, c[0], c[1], 1.0f, 1.0f, hx, hy, r[0], s[0], band));
+  }
+  if (r[1] > 0.0f) {
+    float l = r[1] * (s[1] < 0.0f ? 1.0f : (s[1] >= 1.0f ? 1.25f : 1.75f));
+    if (brx < l && tly < l) d = fmaxf(d, ref_clip_corner(px, py, c[2], c[1], -1.0f, 1.0f, hx, hy, r[1], s[1], band));
+  }
+  if (r[2] > 0.0f) {
+    float l = r[2] * (s[2] < 0.0f ? 1.0f : (s[2] >= 1.0f ? 1.25f : 1.75f));
+    if (brx < l && bry < l) d = fmaxf(d, ref_clip_corner(px, py, c[2], c[3], -1.0f, -1.0f, hx, hy, r[2], s[2], band));
+  }
+  if (r[3] > 0.0f) {
+    float l = r[3] * (s[3] < 0.0f ? 1.0f : (s[3] >= 1.0f ? 1.25f : 1.75f));
+    if (tlx < l && bry < l) d = fmaxf(d, ref_clip_corner(px, py, c[0], c[3], 1.0f, -1.0f, hx, hy, r[3], s[3], band));
+  }
+  return d;
+}
+
+static float ref_sd_box(float px, float py, float hx, float hy, float r, float band) {
+  float room = fminf(hx, hy);
+  if (r < 0.0f) return ref_sd_corner(px, py, hx, hy, fminf(-r, room), -1.0f, band);
+  float rr = fminf(r, room);
+  return ref_sd_corner(px, py, hx, hy, rr, ref_smoothness(rr, room), band);
+}
+
+static float ref_qpx(float c, float s) {
+  float p = c * s;
+  if (!(s >= 1.0e-3f && s <= 1.0e4f && fabsf(p) <= 200000.0f)) return p;
+  return floorf(p * 64.0f + 0.5f) / 64.0f;
+}
+
+static void init_rc_inst(float *a, float x, float y, float w, float h, float r, float kind) {
+  memset(a, 0, MB_BAND_INST * sizeof(float));
+  a[0] = x; a[1] = y; a[2] = w; a[3] = h; a[4] = r; a[5] = kind;
+  a[8] = 0.2f; a[9] = 0.4f; a[10] = 0.8f; a[11] = 1.0f;
+  a[16] = 0.0f; a[17] = 0.0f; a[18] = 1000.0f; a[19] = 1000.0f;
+  a[36] = a[37] = a[38] = a[39] = r;
+}
+
+static void set_rounded_clip(float *a, float x0, float y0, float x1, float y1,
+                             float rc0, float rc1, float rc2, float rc3,
+                             float rs0, float rs1, float rs2, float rs3) {
+  a[16] = x0 - 1.0f; a[17] = y0 - 1.0f; a[18] = x1 + 1.0f; a[19] = y1 + 1.0f;
+  a[24] = rc0; a[25] = rc1; a[26] = rc2; a[27] = rc3;
+  a[28] = rs0; a[29] = rs1; a[30] = rs2; a[31] = rs3;
+  a[60] = x0; a[61] = y0; a[62] = x1; a[63] = y1;
+}
+
+static long sum_strip_area(const MBStrip *out, int n) {
+  long area = 0;
+  for (int i = 0; i < n; i++) area += mb_strip_area(out[i]);
+  return area;
+}
+
+static int strips_non_overlapping(const MBStrip *out, int n) {
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j < n; j++) {
+      if (mb_strip_area(mb_strip_meet(out[i], out[j])) > 0) return 0;
+    }
+  }
+  return 1;
+}
+
+static long g_oracle_pixels = 0;
+static int g_oracle_violations = 0;
+
+static void check_oracle_pixel(const float *box, float up, float border_in, int check_rclip,
+                               int rclip_snorm_zero, float fpx, float fpy, float scale, const char *label) {
+  // Match shader's unquantized rect origin and quantized clip_cover_px evaluation.
+  float bx = box[0];
+  float by = box[1] - up;
+  float hx = box[2] * 0.5f, hy = box[3] * 0.5f;
+  float qx = fpx / scale - (bx + hx);
+  float qy = fpy / scale - (by + hy);
+  float rr[4] = {box[36], box[37], box[38], box[39]};
+  float rad = ref_corner_of(qx, qy, rr);
+  float band = 1.0f + 2.0f / scale + (box[6] > 0.0f ? box[6] : 0.0f);
+  float d_box = ref_sd_box(qx, qy, hx, hy, rad, band);
+  float limit_box = -(border_in + 0.5f / scale);
+  int bad = !(d_box <= limit_box);
+  float d_clip = -1.0f;
+  if (check_rclip) {
+    float cx0 = ref_qpx(box[60], scale), cy0 = ref_qpx(box[61], scale);
+    float cx1 = ref_qpx(box[62], scale), cy1 = ref_qpx(box[63], scale);
+    float c[4] = {0.0f, 0.0f, (cx1 - cx0) / scale, (cy1 - cy0) / scale};
+    float rc[4] = {box[24], box[25], box[26], box[27]};
+    float rs[4] = {box[28], box[29], box[30], box[31]};
+    if (rclip_snorm_zero) {
+      for (int k = 0; k < 4; k++)
+        if (rs[k] < 0.0f && rs[k] > -0.5f) rs[k] = 0.0f;
+    }
+    d_clip = ref_sd_clip((fpx - cx0) / scale, (fpy - cy0) / scale, c, rc, rs, 1.0f + 2.0f / scale);
+    if (!(d_clip <= -0.5f / scale)) bad = 1;
+  }
+  g_oracle_pixels++;
+  if (bad) {
+    if (g_oracle_violations < 5) {
+      fprintf(stderr, "FAIL ORACLE [%s] scale=%.3f px=(%.1f,%.1f) d_box=%.6f limit=%.6f d_clip=%.6f\n",
+              label, scale, fpx, fpy, d_box, limit_box, d_clip);
+    }
+    g_oracle_violations++;
+    g_failures++;
+  }
+}
+
+typedef struct { int x0, x1; } XSpan;
+
+static int cmp_xspan(const void *a, const void *b) {
+  const XSpan *sa = (const XSpan *)a, *sb = (const XSpan *)b;
+  return (sa->x0 > sb->x0) - (sa->x0 < sb->x0);
+}
+
+static void oracle_verify_bands(const float *f, int32_t i, int32_t count, float scale, MBStrip to,
+                                int want_bands, const char *label) {
+  MBStrip out[MB_STRIPS];
+  int n = mb_bands(f, i, count, scale, to, out);
+  if (want_bands) check(n > 0, label);
+  if (n < 0) return;
+
+  const float *a = f + (size_t)i * MB_BAND_INST;
+  int kind = (int)(a[5] + 0.5f);
+  MBStrip whole = mb_whole(a, kind, scale, to);
+  check(strips_non_overlapping(out, n), label);
+  for (int k = 0; k < n; k++) {
+    check(out[k].x0 >= whole.x0 && out[k].x1 <= whole.x1 &&
+          out[k].y0 >= whole.y0 && out[k].y1 <= whole.y1, label);
+  }
+
+  if (kind == 0 && a[11] > 0.0f) {
+    // mb_pieces: strips must tile whole exactly; every flat pixel must satisfy oracle.
+    check(sum_strip_area(out, n) == mb_strip_area(whole), label);
+    float bw = a[6] > 0.0f ? a[6] : 0.0f;
+    int has_rc = (a[24] > 0.0f || a[25] > 0.0f || a[26] > 0.0f || a[27] > 0.0f);
+    for (int k = 0; k < n; k++) {
+      if (!out[k].flat) continue;
+      for (int y = out[k].y0; y < out[k].y1; y++) {
+        for (int x = out[k].x0; x < out[k].x1; x++) {
+          check_oracle_pixel(a, 0.0f, bw, has_rc, 0, (float)x + 0.5f, (float)y + 0.5f, scale, label);
+        }
+      }
+    }
+  } else {
+    // Carved-out hole: every pixel in `whole` NOT covered by any strip must satisfy oracle (including n == 0).
+    const float *box = (kind == 2 && a[12] >= -0.5f && a[12] <= 0.5f) ? (a + MB_BAND_INST) : a;
+    float up = (kind == 2 && a[12] > 0.5f) ? a[13] : 0.0f;
+    float border_in = (kind == 2 && a[12] >= -0.5f && a[12] <= 0.5f)
+        ? ((box[6] > 0.0f && box[15] != 1.0f) ? box[6] : 0.0f)
+        : (kind == 0 ? a[6] : 0.0f);
+    int has_rc = (kind == 2 && a[12] >= -0.5f && a[12] <= 0.5f) &&
+                 (box[24] > 0.0f || box[25] > 0.0f || box[26] > 0.0f || box[27] > 0.0f);
+    int snorm_zero = 0;
+    if (has_rc) {
+      for (int k = 0; k < 4; k++)
+        if (box[28 + k] < 0.0f && box[28 + k] > -0.5f) snorm_zero = 1;
+    }
+    float sq0 = ref_qpx(box[16], scale), sq1 = ref_qpx(box[17], scale);
+    float sq2 = ref_qpx(box[18], scale), sq3 = ref_qpx(box[19], scale);
+    XSpan spans[MB_STRIPS];
+    for (int y = whole.y0; y < whole.y1; y++) {
+      int ns = 0;
+      for (int k = 0; k < n; k++) {
+        if (out[k].y0 <= y && y < out[k].y1) {
+          spans[ns].x0 = out[k].x0;
+          spans[ns].x1 = out[k].x1;
+          ns++;
+        }
+      }
+      if (ns > 1) qsort(spans, (size_t)ns, sizeof(XSpan), cmp_xspan);
+      int cur = whole.x0;
+      for (int s = 0; s <= ns; s++) {
+        int end = (s < ns) ? spans[s].x0 : whole.x1;
+        for (int x = cur; x < end; x++) {
+          float fpx = (float)x + 0.5f, fpy = (float)y + 0.5f;
+          if (fpx < sq0 || fpy < sq1 || fpx > sq2 || fpy > sq3) continue;
+          check_oracle_pixel(box, up, border_in, has_rc, snorm_zero, fpx, fpy, scale, label);
+        }
+        if (s < ns && spans[s].x1 > cur) cur = spans[s].x1;
+      }
+    }
+  }
+}
+
+static void test_692_overdraw_and_negatives(void) {
+  const float scale = 2.25f;
+  MBStrip to = mb_strip(0, 0, (int)ceilf(692.0f * scale), (int)ceilf(763.0f * scale));
+  float pair[2 * MB_BAND_INST], inst[MB_BAND_INST];
+  MBStrip out[MB_STRIPS];
+
+  // Control 1: plain card shadow (480x288@2.25 r=16) without rounded clip (<20% area).
+  init_rc_inst(pair, 100.0f, 200.0f, 480.0f, 288.0f, 16.0f, 2.0f);
+  pair[7] = 4.0f; pair[12] = 0.0f;
+  init_rc_inst(pair + MB_BAND_INST, 100.0f, 200.0f, 480.0f, 288.0f, 16.0f, 0.0f);
+  int nc1 = mb_bands(pair, 0, 2, scale, to, out);
+  check(nc1 > 0 && sum_strip_area(out, nc1) * 5 < mb_strip_area(mb_whole(pair, 2, scale, to)),
+        "Control-1 plain 480x288@2.25 shadow bands <20%");
+
+  // Red-1: shadow+opaque card (614.2x168.9@2.25 r=26) under shared rounded clip rc=15.78, rs=1.0.
+  const float cx0 = 64.0f, cy0 = 6.2f, cx1 = 686.2f, cy1 = 756.9f, cr = 15.78f;
+  init_rc_inst(pair, 68.0f, 548.0f, 614.2f, 168.9f, 26.0f, 2.0f);
+  pair[7] = 1.0f; pair[12] = 0.0f;
+  set_rounded_clip(pair, cx0, cy0, cx1, cy1, cr, cr, cr, cr, 1.0f, 1.0f, 1.0f, 1.0f);
+  float *b = pair + MB_BAND_INST;
+  init_rc_inst(b, 68.0f, 548.0f, 614.2f, 168.9f, 26.0f, 0.0f);
+  set_rounded_clip(b, cx0, cy0, cx1, cy1, cr, cr, cr, cr, 1.0f, 1.0f, 1.0f, 1.0f);
+  check(mb_cut_alike(pair, b) == 1, "Red-1 precondition mb_cut_alike == 1");
+  int nr1 = mb_bands(pair, 0, 2, scale, to, out);
+  long sr1 = nr1 > 0 ? sum_strip_area(out, nr1) : mb_strip_area(mb_whole(pair, 2, scale, to));
+  check(nr1 > 0 && sr1 < 150000L, "Red-1 rounded-clip shadow bands <0.150 MP");
+  oracle_verify_bands(pair, 0, 2, scale, to, 1, "Red-1-oracle");
+
+  // Negative controls for Red-1 (must strictly return -1).
+  b[24] = b[25] = b[26] = b[27] = 12.0f;
+  check(mb_cut_alike(pair, b) == 0 && mb_bands(pair, 0, 2, scale, to, out) == -1,
+        "Red-1 neg: mismatched rounded clip radii");
+  b[24] = b[25] = b[26] = b[27] = 0.0f; b[28] = b[29] = b[30] = b[31] = 0.0f;
+  check(mb_cut_alike(pair, b) == 0 && mb_bands(pair, 0, 2, scale, to, out) == -1,
+        "Red-1 neg: clipped shadow with unclipped card");
+  set_rounded_clip(b, cx0, cy0, cx1, cy1, cr, cr, cr, cr, 1.0f, 1.0f, 1.0f, 1.0f);
+  b[32] = 0.25f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: rotation on card only");
+  pair[32] = 0.25f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: matching rotation on both");
+  pair[32] = b[32] = 0.0f;
+  pair[35] = b[35] = 1.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: external clip from rotated ancestor");
+  pair[35] = b[35] = 0.0f;
+  pair[40] = b[40] = cx0; pair[41] = b[41] = cy0; pair[42] = b[42] = cx1; pair[43] = b[43] = cy1;
+  pair[44] = pair[45] = pair[46] = pair[47] = b[44] = b[45] = b[46] = b[47] = 10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: positive outer clip");
+  pair[44] = pair[45] = pair[46] = pair[47] = b[44] = b[45] = b[46] = b[47] = -10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: negative outer clip");
+  for (int k = 40; k < 48; k++) pair[k] = b[k] = 0.0f;
+  pair[53] = b[53] = 10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: fade b[53]");
+  pair[53] = b[53] = 0.0f; pair[55] = b[55] = 10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: fade b[55]");
+  pair[55] = b[55] = 0.0f; pair[57] = b[57] = 10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: fade b[57]");
+  pair[57] = b[57] = 0.0f; pair[59] = b[59] = 10.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: fade b[59]");
+  pair[59] = b[59] = 0.0f;
+  b[20] = 1.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: b[20]!=0");
+  b[20] = 0.0f; b[11] = 0.9f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: b[11]!=1");
+  b[11] = 1.0f; b[22] = 1.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: b[22]>0");
+  b[22] = 0.0f; b[23] = -1.0f;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: b[23]<0");
+  b[23] = 0.0f;
+  pair[60] = b[60] = cx1; pair[62] = b[62] = cx0;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: inverted rounded clip");
+  pair[60] = b[60] = NAN; pair[62] = b[62] = cx1;
+  check(mb_bands(pair, 0, 2, scale, to, out) == -1, "Red-1 neg: NaN rounded clip");
+
+  // Red-2a/2b/2c: capsule 614.2x52@2.25 r=26.
+  const float x = 40.0f, y = 100.0f, w = 614.2f, h = 52.0f, r = 26.0f;
+  init_rc_inst(pair, x, y, w, h, r, 2.0f);
+  pair[7] = 4.0f; pair[12] = 0.0f;
+  init_rc_inst(pair + MB_BAND_INST, x, y, w, h, r, 0.0f);
+  int na = mb_bands(pair, 0, 2, scale, to, out);
+  check(na > 0 && sum_strip_area(out, na) < mb_strip_area(mb_whole(pair, 2, scale, to)),
+        "Red-2a capsule shadow+fill bands");
+  oracle_verify_bands(pair, 0, 2, scale, to, 1, "Red-2a-oracle");
+
+  init_rc_inst(inst, x, y, w, h, r, 0.0f);
+  inst[11] = 0.0f; inst[6] = 0.89f; inst[15] = 1.0f;
+  int nb = mb_bands(inst, 0, 1, scale, to, out);
+  check(nb > 0 && sum_strip_area(out, nb) < mb_strip_area(mb_whole(inst, 0, scale, to)),
+        "Red-2b capsule hollow border bands");
+  oracle_verify_bands(inst, 0, 1, scale, to, 1, "Red-2b-oracle");
+
+  init_rc_inst(inst, x, y, w, h, r, 0.0f);
+  int nc = mb_bands(inst, 0, 1, scale, to, out);
+  int flat = 0;
+  for (int i = 0; i < nc; i++) if (out[i].flat) flat++;
+  check(nc > 0 && flat >= 1, "Red-2c capsule solid fill emits flat");
+  oracle_verify_bands(inst, 0, 1, scale, to, 1, "Red-2c-oracle");
+
+  // Negative controls: pure circle 52x52 r=26 and short capsules (long_half < 1.4 * room).
+  float neg_geoms[4][3] = {
+    {52.0f, 52.0f, 26.0f},  // pure circle
+    {72.0f, 52.0f, 26.0f},  // horizontal short capsule (36 < 36.4)
+    {52.0f, 72.0f, 26.0f},  // vertical short capsule (36 < 36.4)
+    {60.0f, 52.0f, 21.0f},  // short quasi-capsule (30 < 1.4*room=36.4, though 30 >= 1.4*21=29.4)
+  };
+  for (int gi = 0; gi < 4; gi++) {
+    float nw = neg_geoms[gi][0], nh = neg_geoms[gi][1], nr = neg_geoms[gi][2];
+    init_rc_inst(pair, x, y, nw, nh, nr, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    init_rc_inst(pair + MB_BAND_INST, x, y, nw, nh, nr, 0.0f);
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "short capsule/circle shadow+fill returns -1");
+    init_rc_inst(inst, x, y, nw, nh, nr, 0.0f);
+    inst[11] = 0.0f; inst[6] = 0.89f; inst[15] = 1.0f;
+    check(mb_bands(inst, 0, 1, scale, to, out) == -1, "short capsule/circle hollow border returns -1");
+    init_rc_inst(inst, x, y, nw, nh, nr, 0.0f);
+    check(mb_bands(inst, 0, 1, scale, to, out) == -1, "short capsule/circle solid fill returns -1");
+  }
+}
+
+static void test_pixel_oracle_matrix(void) {
+  const float scales[6] = {1.0f, 2.0f, 2.25f, 2.625f, 2.75f, 3.0f};
+  float pair[2 * MB_BAND_INST], inst[MB_BAND_INST];
+
+  for (int si = 0; si < 6; si++) {
+    float sc = scales[si];
+    MBStrip to = mb_strip(0, 0, (int)ceilf(900.0f * sc), (int)ceilf(900.0f * sc));
+
+    // Horizontal & vertical capsules + quasi-capsules (0 < s < 1).
+    float cap_r[4] = {26.0f, 25.8f, 22.0f, 20.9f};
+    for (int ri = 0; ri < 4; ri++) {
+      float r = cap_r[ri];
+      // Horizontal
+      init_rc_inst(pair, 40.0f, 100.0f, 614.2f, 52.0f, r, 2.0f);
+      pair[7] = 4.0f; pair[12] = 0.0f;
+      init_rc_inst(pair + MB_BAND_INST, 40.0f, 100.0f, 614.2f, 52.0f, r, 0.0f);
+      oracle_verify_bands(pair, 0, 2, sc, to, sc >= 2.0f, "h-capsule-shadow");
+      init_rc_inst(inst, 40.0f, 100.0f, 614.2f, 52.0f, r, 0.0f);
+      inst[11] = 0.0f; inst[6] = 0.89f; inst[15] = 1.0f;
+      oracle_verify_bands(inst, 0, 1, sc, to, 0, "h-capsule-hollow");
+      init_rc_inst(inst, 40.0f, 100.0f, 614.2f, 52.0f, r, 0.0f);
+      oracle_verify_bands(inst, 0, 1, sc, to, sc >= 2.25f, "h-capsule-fill");
+
+      // Vertical
+      init_rc_inst(pair, 100.0f, 40.0f, 52.0f, 614.2f, r, 2.0f);
+      pair[7] = 4.0f; pair[12] = 0.0f;
+      init_rc_inst(pair + MB_BAND_INST, 100.0f, 40.0f, 52.0f, 614.2f, r, 0.0f);
+      oracle_verify_bands(pair, 0, 2, sc, to, sc >= 2.0f, "v-capsule-shadow");
+      init_rc_inst(inst, 100.0f, 40.0f, 52.0f, 614.2f, r, 0.0f);
+      inst[11] = 0.0f; inst[6] = 0.89f; inst[15] = 1.0f;
+      oracle_verify_bands(inst, 0, 1, sc, to, 0, "v-capsule-hollow");
+      init_rc_inst(inst, 100.0f, 40.0f, 52.0f, 614.2f, r, 0.0f);
+      // At 2.25x the vertical 9-piece split has 137182 flat px < 9 * MB_PIECE_COST (147456); splits from 2.625x up.
+      oracle_verify_bands(inst, 0, 1, sc, to, sc >= 2.625f, "v-capsule-fill");
+    }
+
+    // Asymmetric 4-corner capsules (horizontal & vertical).
+    float asym[3][4] = {
+      {26.0f, 0.0f, -20.0f, 10.0f},
+      {0.0f, 22.0f, 26.0f, -15.0f},
+      {24.0f, 18.0f, 0.0f, 26.0f},
+    };
+    for (int ai = 0; ai < 3; ai++) {
+      init_rc_inst(pair, 40.0f, 100.0f, 614.2f, 52.0f, 0.0f, 2.0f);
+      pair[7] = 4.0f; pair[12] = 0.0f;
+      init_rc_inst(pair + MB_BAND_INST, 40.0f, 100.0f, 614.2f, 52.0f, 0.0f, 0.0f);
+      for (int c = 0; c < 4; c++) pair[36 + c] = pair[MB_BAND_INST + 36 + c] = asym[ai][c];
+      oracle_verify_bands(pair, 0, 2, sc, to, sc >= 2.0f, "asym-h-capsule-shadow");
+      init_rc_inst(inst, 40.0f, 100.0f, 614.2f, 52.0f, 0.0f, 0.0f);
+      for (int c = 0; c < 4; c++) inst[36 + c] = asym[ai][c];
+      oracle_verify_bands(inst, 0, 1, sc, to, 0, "asym-h-capsule-fill");
+
+      init_rc_inst(pair, 100.0f, 40.0f, 52.0f, 614.2f, 0.0f, 2.0f);
+      pair[7] = 4.0f; pair[12] = 0.0f;
+      init_rc_inst(pair + MB_BAND_INST, 100.0f, 40.0f, 52.0f, 614.2f, 0.0f, 0.0f);
+      for (int c = 0; c < 4; c++) pair[36 + c] = pair[MB_BAND_INST + 36 + c] = asym[ai][c];
+      oracle_verify_bands(pair, 0, 2, sc, to, sc >= 2.0f, "asym-v-capsule-shadow");
+    }
+
+    // Shared rounded-clip shadow scenarios:
+    struct {
+      float bx, by, bw, bh, br;
+      float rc[4], rs[4];
+      float border_w, border_a;
+      const char *name;
+    } rcases[7] = {
+      // Straight middle band (Red-1)
+      {68.0f, 548.0f, 614.2f, 168.9f, 26.0f, {15.78f, 15.78f, 15.78f, 15.78f}, {1, 1, 1, 1}, 0, 0, "rc-mid"},
+      // Pressed against TL and BR rounded clip corner boxes
+      {64.0f, 6.2f, 622.2f, 750.7f, 16.0f, {40.0f, 40.0f, 40.0f, 40.0f}, {1, 1, 1, 1}, 0, 0, "rc-corner-hug"},
+      // Overhanging outside clip rect on left and bottom
+      {40.0f, 500.0f, 670.0f, 300.0f, 20.0f, {30.0f, 30.0f, 30.0f, 30.0f}, {1, 1, 1, 1}, 0, 0, "rc-overhang"},
+      // Negative smoothness (circular clip)
+      {64.0f, 6.2f, 622.2f, 750.7f, 12.0f, {48.0f, 48.0f, 48.0f, 48.0f}, {-1, -1, -1, -1}, 0, 0, "rc-circular"},
+      // Semi-smooth clip (0.5 and 0.0 -> 1.75x reach)
+      {64.0f, 6.2f, 622.2f, 750.7f, 12.0f, {40.0f, 40.0f, 40.0f, 40.0f}, {0.5f, 0.0f, 0.5f, 0.0f}, 0, 0, "rc-semi"},
+      // Asymmetric clip corners + translucent border
+      {64.0f, 6.2f, 622.2f, 750.7f, 12.0f, {40.0f, 0.0f, 20.0f, 60.0f}, {1.0f, 0.0f, 0.5f, -1.0f}, 3.0f, 0.4f, "rc-asym-border"},
+      // Rounded clip + capsule card
+      {68.0f, 120.0f, 614.2f, 52.0f, 26.0f, {30.0f, 30.0f, 30.0f, 30.0f}, {1, 1, 1, 1}, 0, 0, "rc-capsule"},
+    };
+    for (int ci = 0; ci < 7; ci++) {
+      init_rc_inst(pair, rcases[ci].bx, rcases[ci].by, rcases[ci].bw, rcases[ci].bh, rcases[ci].br, 2.0f);
+      pair[7] = 8.0f; pair[12] = 0.0f;
+      set_rounded_clip(pair, 64.0f, 6.2f, 686.2f, 756.9f,
+                       rcases[ci].rc[0], rcases[ci].rc[1], rcases[ci].rc[2], rcases[ci].rc[3],
+                       rcases[ci].rs[0], rcases[ci].rs[1], rcases[ci].rs[2], rcases[ci].rs[3]);
+      float *b = pair + MB_BAND_INST;
+      init_rc_inst(b, rcases[ci].bx, rcases[ci].by, rcases[ci].bw, rcases[ci].bh, rcases[ci].br, 0.0f);
+      b[6] = rcases[ci].border_w;
+      b[12] = 0.1f; b[13] = 0.2f; b[14] = 0.3f; b[15] = rcases[ci].border_a;
+      set_rounded_clip(b, 64.0f, 6.2f, 686.2f, 756.9f,
+                       rcases[ci].rc[0], rcases[ci].rc[1], rcases[ci].rc[2], rcases[ci].rc[3],
+                       rcases[ci].rs[0], rcases[ci].rs[1], rcases[ci].rs[2], rcases[ci].rs[3]);
+      oracle_verify_bands(pair, 0, 2, sc, to, 1, rcases[ci].name);
+    }
+  }
+  // P1-1 regressions: clip cuts hole so hole.y0 + m + rTop > hBottom (or mirrored bottom),
+  // previously letting mTop/mBottom escape [hTop, hBottom] and overlap the tail band.
+  {
+    float *b = pair + MB_BAND_INST;
+    MBStrip rto = mb_strip(0, 0, 1200, 600);
+    // Top-rounded card clipped to bottom slice [300, 430].
+    init_rc_inst(pair, 0.0f, 0.0f, 1024.0f, 400.0f, 0.0f, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    pair[36] = pair[37] = 128.0f; pair[38] = pair[39] = 0.0f;
+    set_rounded_clip(pair, -20.0f, 300.0f, 1044.0f, 430.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    init_rc_inst(b, 0.0f, 0.0f, 1024.0f, 400.0f, 0.0f, 0.0f);
+    b[36] = b[37] = 128.0f; b[38] = b[39] = 0.0f;
+    set_rounded_clip(b, -20.0f, 300.0f, 1044.0f, 430.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    oracle_verify_bands(pair, 0, 2, 1.0f, rto, 1, "P1-1-top-rounded-bottom-clip");
+
+    // Bottom-rounded card mirror clipped to top slice [-30, 100].
+    init_rc_inst(pair, 0.0f, 0.0f, 1024.0f, 400.0f, 0.0f, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    pair[36] = pair[37] = 0.0f; pair[38] = pair[39] = 128.0f;
+    set_rounded_clip(pair, -20.0f, -30.0f, 1044.0f, 100.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    init_rc_inst(b, 0.0f, 0.0f, 1024.0f, 400.0f, 0.0f, 0.0f);
+    b[36] = b[37] = 0.0f; b[38] = b[39] = 128.0f;
+    set_rounded_clip(b, -20.0f, -30.0f, 1044.0f, 100.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    oracle_verify_bands(pair, 0, 2, 1.0f, rto, 1, "P1-1-bottom-rounded-top-clip");
+  }
+
+  // P1-2 regressions: huge finite coordinates (float32 ULP loss) and NaN in single-instance inputs.
+  {
+    const float scale = 2.25f;
+    const float cx0 = 64.0f, cy0 = 6.2f, cx1 = 686.2f, cy1 = 756.9f, cr = 15.78f;
+    float *b = pair + MB_BAND_INST;
+    MBStrip out[MB_STRIPS];
+    MBStrip hto = mb_strip(0, 0, 1024, 512);
+    MBStrip to = mb_strip(0, 0, (int)ceilf(692.0f * scale), (int)ceilf(763.0f * scale));
+    // Huge rounded clip rect (536870912 = 2^29) under shadow+card: must return -1.
+    init_rc_inst(pair, 0.0f, 0.0f, 1024.0f, 128.0f, 0.0f, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    set_rounded_clip(pair, 0.0f, 0.0f, 536870912.0f, 128.0f, 16.0f, 16.0f, 16.0f, 16.0f, 1, 1, 1, 1);
+    init_rc_inst(b, 0.0f, 0.0f, 1024.0f, 128.0f, 0.0f, 0.0f);
+    set_rounded_clip(b, 0.0f, 0.0f, 536870912.0f, 128.0f, 16.0f, 16.0f, 16.0f, 16.0f, 1, 1, 1, 1);
+    check(mb_bands(pair, 0, 2, 1.0f, hto, out) == -1, "P1-2 neg: huge 2^29 rounded clip returns -1");
+
+    // Huge single capsule (0, 0, 536870912, 256): solid fill & hollow border must return -1.
+    init_rc_inst(inst, 0.0f, 0.0f, 536870912.0f, 256.0f, 128.0f, 0.0f);
+    check(mb_bands(inst, 0, 1, 1.0f, hto, out) == -1, "P1-2 neg: huge 2^29 capsule solid fill returns -1");
+    inst[11] = 0.0f; inst[6] = 2.0f; inst[15] = 1.0f;
+    check(mb_bands(inst, 0, 1, 1.0f, hto, out) == -1, "P1-2 neg: huge 2^29 capsule hollow border returns -1");
+
+    // NaN radius and NaN coordinates on single instances must return -1.
+    init_rc_inst(inst, 40.0f, 100.0f, 614.2f, 52.0f, 26.0f, 0.0f);
+    inst[36] = NAN;
+    check(mb_bands(inst, 0, 1, 2.25f, to, out) == -1, "P1-2 neg: NaN corner radius solid fill returns -1");
+    inst[11] = 0.0f; inst[6] = 0.89f; inst[15] = 1.0f;
+    check(mb_bands(inst, 0, 1, 2.25f, to, out) == -1, "P1-2 neg: NaN corner radius hollow border returns -1");
+    init_rc_inst(inst, NAN, 100.0f, 614.2f, 52.0f, 26.0f, 0.0f);
+    check(mb_bands(inst, 0, 1, 2.25f, to, out) == -1, "P1-2 neg: NaN x coord solid fill returns -1");
+    init_rc_inst(inst, 40.0f, 100.0f, 614.2f, 52.0f, 26.0f, 2.0f);
+    inst[7] = 4.0f; inst[12] = 1.0f; inst[13] = NAN;
+    check(mb_bands(inst, 0, 1, 2.25f, to, out) == -1, "P1-2 neg: NaN outer shadow up returns -1");
+    init_rc_inst(pair, 68.0f, 548.0f, 614.2f, 168.9f, 26.0f, 2.0f);
+    pair[7] = 1.0f; pair[12] = 0.0f;
+    set_rounded_clip(pair, cx0, cy0, cx1, cy1, NAN, cr, cr, cr, 1, 1, 1, 1);
+    init_rc_inst(b, 68.0f, 548.0f, 614.2f, 168.9f, 26.0f, 0.0f);
+    set_rounded_clip(b, cx0, cy0, cx1, cy1, NAN, cr, cr, cr, 1, 1, 1, 1);
+    check(mb_bands(pair, 0, 2, scale, to, out) == -1, "P1-2 neg: NaN rc radius returns -1");
+  }
+
+  // P2-1 regression: tiny negative clip smoothness (-1e-6f) rounds to 0 under SNORM16 on GLES3/D3D11.
+  // Verify bands.h protects the full 1.75x corner reach (left bound >= 1031 vs old 1.0x bug at 612.5).
+  {
+    float *b = pair + MB_BAND_INST;
+    MBStrip to = mb_strip(0, 0, 2048, 1176);
+    init_rc_inst(pair, 0.0f, 0.0f, 2048.0f, 1176.0f, 0.0f, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    pair[16] = 0.0f; pair[17] = 0.0f; pair[18] = 2048.0f; pair[19] = 1176.0f;
+    set_rounded_clip(pair, 0.0f, 0.0f, 2048.0f, 1176.0f, 588.0f, 0.0f, 0.0f, 0.0f, -1e-6f, 0.0f, 0.0f, 0.0f);
+    init_rc_inst(b, 0.0f, 0.0f, 2048.0f, 1176.0f, 0.0f, 0.0f);
+    b[16] = 0.0f; b[17] = 0.0f; b[18] = 2048.0f; b[19] = 1176.0f;
+    set_rounded_clip(b, 0.0f, 0.0f, 2048.0f, 1176.0f, 588.0f, 0.0f, 0.0f, 0.0f, -1e-6f, 0.0f, 0.0f, 0.0f);
+    oracle_verify_bands(pair, 0, 2, 1.0f, to, 1, "P2-1-tiny-neg-s-snorm16");
+  }
+
+  // R3 P1/P2 negative controls: prevent float-to-int C11 UB and extreme scale/radius/clip inputs.
+  {
+    float *b = pair + MB_BAND_INST;
+    MBStrip out[MB_STRIPS];
+    // 1. Asymmetric solid capsule with huge border width (bw=1e9).
+    init_rc_inst(inst, 0.0f, 0.0f, 1024.0f, 256.0f, 0.0f, 0.0f);
+    inst[36] = 0.0f; inst[37] = 128.0f; inst[38] = 128.0f; inst[39] = 0.0f;
+    inst[6] = 1.0e9f;
+    check(mb_bands(inst, 0, 1, 3.0f, mb_strip(0, 0, 3072, 768), out) == -1,
+          "R3 P1 neg: asymmetric capsule huge bw returns -1");
+
+    // 2. Shared rounded-clip shadow with huge blur radius (a[7]=1e9).
+    init_rc_inst(pair, 0.0f, 0.0f, 1024.0f, 256.0f, 0.0f, 2.0f);
+    pair[7] = 1.0e9f; pair[12] = 0.0f;
+    set_rounded_clip(pair, 0.0f, 0.0f, 1024.0f, 256.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    init_rc_inst(b, 0.0f, 0.0f, 1024.0f, 256.0f, 0.0f, 0.0f);
+    set_rounded_clip(b, 0.0f, 0.0f, 1024.0f, 256.0f, 8.0f, 8.0f, 8.0f, 8.0f, 1, 1, 1, 1);
+    check(mb_bands(pair, 0, 2, 1.0f, mb_strip(0, 0, 1024, 256), out) == -1,
+          "R3 P1 neg: shared rounded-clip shadow huge blur returns -1");
+
+    // 3. Huge scale (2^28) with point coords divided by scale.
+    float huge_s = 268435456.0f;
+    init_rc_inst(pair, 0.0f, 0.0f, 1024.0f / huge_s, 256.0f / huge_s, 0.0f, 2.0f);
+    pair[7] = 4.0f; pair[12] = 0.0f;
+    set_rounded_clip(pair, 0.0f, 0.0f, 1024.0f / huge_s, 256.0f / huge_s,
+                     8.0f / huge_s, 8.0f / huge_s, 8.0f / huge_s, 8.0f / huge_s, 1, 1, 1, 1);
+    init_rc_inst(b, 0.0f, 0.0f, 1024.0f / huge_s, 256.0f / huge_s, 0.0f, 0.0f);
+    set_rounded_clip(b, 0.0f, 0.0f, 1024.0f / huge_s, 256.0f / huge_s,
+                     8.0f / huge_s, 8.0f / huge_s, 8.0f / huge_s, 8.0f / huge_s, 1, 1, 1, 1);
+    check(mb_bands(pair, 0, 2, huge_s, mb_strip(0, 0, 1024, 256), out) == -1,
+          "R3 P1 neg: huge scale 2^28 returns -1");
+
+    // 4. Tiny scale (2^-60) with solid capsule coords multiplied by 2^60.
+    float tiny_s = ldexpf(1.0f, -60);
+    float inv_tiny_s = ldexpf(1.0f, 60);
+    init_rc_inst(inst, 0.0f, 0.0f, 1024.0f * inv_tiny_s, 256.0f * inv_tiny_s, 128.0f * inv_tiny_s, 0.0f);
+    check(mb_bands(inst, 0, 1, tiny_s, mb_strip(0, 0, 1024, 256), out) == -1,
+          "R3 P2 neg: tiny scale 2^-60 returns -1");
+
+    // 5. Inverted huge hard clips (a[16] = +1e12, a[18] = -1e12).
+    init_rc_inst(inst, 0.0f, 0.0f, 614.2f, 52.0f, 26.0f, 0.0f);
+    inst[16] = 1.0e12f; inst[18] = -1.0e12f;
+    check(mb_bands(inst, 0, 1, 2.25f, mb_strip(0, 0, 1400, 200), out) == -1,
+          "R3 P2 neg: inverted huge hard clips return -1");
+  }
+
+  printf("bands_test oracle: %ld pixels checked, %d violations\n", g_oracle_pixels, g_oracle_violations);
+}
+
 int main(void) {
   test_plain_rect_pieces();
   test_tailed_bubble_pieces_and_adaptive_bypass();
@@ -451,6 +1086,8 @@ int main(void) {
   test_rounded_clip_pieces_and_clip_out();
   test_circular_corners_pieces();
   test_shadow_under_box_with_border_not_opaque();
+  test_692_overdraw_and_negatives();
+  test_pixel_oracle_matrix();
   if (g_failures > 0) {
     fprintf(stderr, "bands_test: %d FAILED\n", g_failures);
     return 1;

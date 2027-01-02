@@ -1775,6 +1775,189 @@ static void test_rounded_clip_culling_parity(void) {
     }
     mb_render_init_offscreen(400, 320, 2);
   }
+
+  // (f) Shadow under opaque card sharing a rounded clip (bands.h): centered in straight middle band, hugging
+  //     rounded clip corner boxes (smooth and semi-smooth), overhanging outside the clip rect, and P1-1 clipped
+  //     top/bottom corner-only slices where mTop/mBottom must stay within [hTop, hBottom].
+  {
+    struct {
+      double lw, lh, sc;
+      float bx, by, bw, bh, br[4], blur;
+      float cx0, cy0, cx1, cy1, rc, rs;
+      long max_shaded;
+      const char *name;
+    } cases[6] = {
+      {692.0, 763.0, 2.25, 68.0f, 548.0f, 614.2f, 168.9f, {26, 26, 26, 26}, 1.0f,
+       64.0f, 6.2f, 686.2f, 756.9f, 15.78f, 1.0f, 150000L, "rc_shadow_mid"},
+      {692.0, 763.0, 2.25, 64.0f, 6.2f, 622.2f, 750.7f, {16, 16, 16, 16}, 8.0f,
+       64.0f, 6.2f, 686.2f, 756.9f, 40.0f, 1.0f, 0L, "rc_shadow_corner_hug"},
+      {692.0, 763.0, 2.0, 64.0f, 6.2f, 622.2f, 750.7f, {12, 12, 12, 12}, 8.0f,
+       64.0f, 6.2f, 686.2f, 756.9f, 40.0f, 0.5f, 0L, "rc_shadow_semi_corner"},
+      {692.0, 763.0, 2.25, 40.0f, 500.0f, 670.0f, 300.0f, {20, 20, 20, 20}, 8.0f,
+       64.0f, 6.2f, 686.2f, 756.9f, 30.0f, 1.0f, 0L, "rc_shadow_overhang"},
+      {1024.0, 440.0, 1.0, 0.0f, 0.0f, 1024.0f, 400.0f, {128, 128, 0, 0}, 4.0f,
+       -20.0f, 300.0f, 1044.0f, 430.0f, 8.0f, 1.0f, 0L, "rc_shadow_p1_1_top_round"},
+      {1024.0, 440.0, 1.0, 0.0f, 40.0f, 1024.0f, 400.0f, {0, 0, 128, 128}, 4.0f,
+       -20.0f, 10.0f, 1044.0f, 140.0f, 8.0f, 1.0f, 0L, "rc_shadow_p1_1_bot_round"},
+    };
+    for (int ci = 0; ci < 6; ci++) {
+      mb_render_init_offscreen(cases[ci].lw, cases[ci].lh, cases[ci].sc);
+      MBStrip to = mb_strip(0, 0, (int)ceilf((float)(cases[ci].lw * cases[ci].sc)),
+                            (int)ceilf((float)(cases[ci].lh * cases[ci].sc)));
+      Scene sf = {.W = cases[ci].lw, .H = cases[ci].lh}, sr = {.W = cases[ci].lw, .H = cases[ci].lh};
+      float *sh = add(&sf, cases[ci].bx, cases[ci].by, cases[ci].bw, cases[ci].bh, 2, 0.0, 0.0, 0.0, 0);
+      for (int k = 0; k < 4; k++) sh[36 + k] = cases[ci].br[k];
+      sh[7] = cases[ci].blur; sh[11] = 0.3f; sh[12] = 0.0f;
+      sh[16] = cases[ci].cx0 - 1.0f; sh[17] = cases[ci].cy0 - 1.0f;
+      sh[18] = cases[ci].cx1 + 1.0f; sh[19] = cases[ci].cy1 + 1.0f;
+      sh[60] = cases[ci].cx0; sh[61] = cases[ci].cy0;
+      sh[62] = cases[ci].cx1; sh[63] = cases[ci].cy1;
+      sh[24] = sh[25] = sh[26] = sh[27] = cases[ci].rc;
+      sh[28] = sh[29] = sh[30] = sh[31] = cases[ci].rs;
+      float *card = add(&sf, cases[ci].bx, cases[ci].by, cases[ci].bw, cases[ci].bh, 0, 0.98, 0.98, 0.97, 0);
+      for (int k = 0; k < 4; k++) card[36 + k] = cases[ci].br[k];
+      card[16] = sh[16]; card[17] = sh[17]; card[18] = sh[18]; card[19] = sh[19];
+      card[60] = sh[60]; card[61] = sh[61]; card[62] = sh[62]; card[63] = sh[63];
+      for (int k = 24; k < 32; k++) card[k] = sh[k];
+
+      MBStrip st[MB_STRIPS];
+      int ns = mb_bands(sf.d, 0, 2, (float)cases[ci].sc, to, st);
+      CHECK(ns > 0);
+      for (int a = 0; a < ns; a++)
+        for (int b = a + 1; b < ns; b++)
+          CHECK(mb_strip_area(mb_strip_meet(st[a], st[b])) == 0);
+      long shaded = 0;
+      for (int k = 0; k < ns; k++) shaded += mb_strip_area(st[k]);
+      long whole = mb_strip_area(mb_whole(sf.d, 2, (float)cases[ci].sc, to));
+      if (cases[ci].max_shaded > 0) CHECK(shaded < cases[ci].max_shaded);
+
+      for (int j = 0; j < 2; j++) {
+        float *q = add(&sr, 0, 0, 1, 1, 0, 0, 0, 0, 0);
+        memcpy(q, sf.d + (size_t)j * MB_INST, MB_INST * sizeof(float));
+        q[40] = (float)(cases[ci].lw + 500.0); q[41] = (float)(cases[ci].lh + 500.0);
+        q[42] = (float)(cases[ci].lw + 520.0); q[43] = (float)(cases[ci].lh + 520.0);
+        q[44] = q[45] = q[46] = q[47] = -4.0f;
+      }
+      CHECK(mb_bands(sr.d, 0, 2, (float)cases[ci].sc, to, st) == -1);
+      CHECK(mb_bands(sr.d, 1, 2, (float)cases[ci].sc, to, st) == -1);
+      double tm_f[2] = {-1.0, -1.0}, tm_c[2] = {-1.0, -1.0}, tm_r[2] = {-1.0, -1.0};
+      mb_render_draw_timed(sf.d, sf.n, 0.95, 0.95, 0.96, tm_f);
+      int wf = 0, hf = 0, wr = 0, hr = 0;
+      uint8_t *pf = read_texture(off_target, &wf, &hf);
+      // Clear off_target to a distinct color so a silent early-return on sr cannot self-compare against pf.
+      float dummy[MB_INST] = {0};
+      mb_render_draw_timed(dummy, 0, 0.1, 0.9, 0.1, tm_c);
+      mb_render_draw_timed(sr.d, sr.n, 0.95, 0.95, 0.96, tm_r);
+      uint8_t *pr = read_texture(off_target, &wr, &hr);
+      int has_contrast = 0;
+      if (pf != NULL && wf > 0 && hf > 0) {
+        for (size_t i = 4; i < (size_t)wf * (size_t)hf * 4u; i += 4) {
+          if (pf[i] != pf[0] || pf[i + 1] != pf[1] || pf[i + 2] != pf[2] || pf[i + 3] != pf[3]) {
+            has_contrast = 1;
+            break;
+          }
+        }
+      }
+      int ok_buf = (pf != NULL && pr != NULL && wf > 0 && hf > 0 && wf == wr && hf == hr && has_contrast);
+      int eq = ok_buf && memcmp(pf, pr, (size_t)wf * (size_t)hf * 4u) == 0;
+      CHECK(tm_f[0] > 0.0 && tm_c[0] > 0.0 && tm_r[0] > 0.0 && eq);
+      printf("apple_render_batch_test: %s (%.2gx): memcmp=%d, shaded %ld of %ld px\n",
+             cases[ci].name, cases[ci].sc, eq ? 0 : 1, shaded, whole);
+      free(pf); free(pr); free(sf.d); free(sr.d);
+    }
+    mb_render_init_offscreen(400, 320, 2);
+  }
+
+  // (g) Capsule and quasi-capsule (0 < s < 1) straight-middle parity on Metal: shadow+fill, hollow border,
+  //     and solid fill across horizontal, vertical, and asymmetric corner geometries.
+  {
+    struct {
+      float x, y, w, h, rr[4], bw;
+      double sc;
+      int mode; // 0: shadow+fill, 1: hollow border, 2: solid fill
+      const char *name;
+    } cases[11] = {
+      {40.0f, 100.0f, 614.2f, 52.0f, {26, 26, 26, 26}, 0.0f, 2.25, 0, "cap_h_shadow"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {26, 26, 26, 26}, 0.89f, 2.25, 1, "cap_h_hollow"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {26, 26, 26, 26}, 0.0f, 2.25, 2, "cap_h_fill"},
+      {100.0f, 40.0f, 52.0f, 614.2f, {26, 26, 26, 26}, 0.0f, 2.25, 0, "cap_v_shadow"},
+      {100.0f, 40.0f, 52.0f, 614.2f, {26, 26, 26, 26}, 0.89f, 2.25, 1, "cap_v_hollow"},
+      {100.0f, 40.0f, 52.0f, 614.2f, {26, 26, 26, 26}, 0.0f, 2.625, 2, "cap_v_fill"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {22, 22, 22, 22}, 0.0f, 2.25, 0, "qcap_h_shadow"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {22, 22, 22, 22}, 0.89f, 2.25, 1, "qcap_h_hollow"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {22, 22, 22, 22}, 0.0f, 2.25, 2, "qcap_h_fill"},
+      {100.0f, 40.0f, 52.0f, 614.2f, {22, 22, 22, 22}, 0.0f, 2.25, 0, "qcap_v_shadow"},
+      {40.0f, 100.0f, 614.2f, 52.0f, {26, 0, -20, 10}, 0.0f, 2.25, 0, "cap_h_asym_shadow"},
+    };
+    const double lw = 700.0, lh = 700.0;
+    for (int ci = 0; ci < 11; ci++) {
+      double sc = cases[ci].sc;
+      mb_render_init_offscreen(lw, lh, sc);
+      MBStrip to = mb_strip(0, 0, (int)ceilf((float)(lw * sc)), (int)ceilf((float)(lh * sc)));
+      Scene sf = {.W = lw, .H = lh}, sr = {.W = lw, .H = lh};
+      if (cases[ci].mode == 0) {
+        float *sh = add(&sf, cases[ci].x, cases[ci].y, cases[ci].w, cases[ci].h, 2, 0.0, 0.0, 0.0, 0);
+        sh[7] = 4.0f; sh[11] = 0.35f; sh[12] = 0.0f;
+        for (int k = 0; k < 4; k++) sh[36 + k] = cases[ci].rr[k];
+        float *card = add(&sf, cases[ci].x, cases[ci].y, cases[ci].w, cases[ci].h, 0, 0.25, 0.55, 0.85, 0);
+        for (int k = 0; k < 4; k++) card[36 + k] = cases[ci].rr[k];
+      } else if (cases[ci].mode == 1) {
+        float *ring = add(&sf, cases[ci].x, cases[ci].y, cases[ci].w, cases[ci].h, 0, 0.20, 0.45, 0.75, 0);
+        ring[11] = 0.0f; ring[6] = cases[ci].bw;
+        ring[12] = 0.20f; ring[13] = 0.45f; ring[14] = 0.75f; ring[15] = 1.0f;
+        for (int k = 0; k < 4; k++) ring[36 + k] = cases[ci].rr[k];
+      } else {
+        float *fill = add(&sf, cases[ci].x, cases[ci].y, cases[ci].w, cases[ci].h, 0, 0.25, 0.55, 0.85, 0);
+        for (int k = 0; k < 4; k++) fill[36 + k] = cases[ci].rr[k];
+      }
+      MBStrip st[MB_STRIPS];
+      int ns = mb_bands(sf.d, 0, sf.n, (float)sc, to, st);
+      CHECK(ns > 0);
+      for (int a = 0; a < ns; a++)
+        for (int b = a + 1; b < ns; b++)
+          CHECK(mb_strip_area(mb_strip_meet(st[a], st[b])) == 0);
+      for (int j = 0; j < sf.n; j++) {
+        float *q = add(&sr, 0, 0, 1, 1, 0, 0, 0, 0, 0);
+        memcpy(q, sf.d + (size_t)j * MB_INST, MB_INST * sizeof(float));
+        if (cases[ci].mode == 1) {
+          // Hollow border bypasses outer-clip checks in mb_bands (zero inside its own hole); place a 0.001pt notch
+          // 500pt above the box so max(d, b) == d bit-for-bit while mb_bands returns -1 via a[22] > 0.
+          q[21] = -500.0f;
+          q[22] = 0.001f;
+        } else {
+          q[40] = (float)(lw + 500.0); q[41] = (float)(lh + 500.0);
+          q[42] = (float)(lw + 520.0); q[43] = (float)(lh + 520.0);
+          q[44] = q[45] = q[46] = q[47] = -4.0f;
+        }
+      }
+      for (int j = 0; j < sf.n; j++) {
+        CHECK(mb_bands(sr.d, j, sf.n, (float)sc, to, st) == -1);
+      }
+      double tm_f[2] = {-1.0, -1.0}, tm_c[2] = {-1.0, -1.0}, tm_r[2] = {-1.0, -1.0};
+      mb_render_draw_timed(sf.d, sf.n, 0.96, 0.95, 0.94, tm_f);
+      int wf = 0, hf = 0, wr = 0, hr = 0;
+      uint8_t *pf = read_texture(off_target, &wf, &hf);
+      float dummy[MB_INST] = {0};
+      mb_render_draw_timed(dummy, 0, 0.1, 0.9, 0.1, tm_c);
+      mb_render_draw_timed(sr.d, sr.n, 0.96, 0.95, 0.94, tm_r);
+      uint8_t *pr = read_texture(off_target, &wr, &hr);
+      int has_contrast = 0;
+      if (pf != NULL && wf > 0 && hf > 0) {
+        for (size_t i = 4; i < (size_t)wf * (size_t)hf * 4u; i += 4) {
+          if (pf[i] != pf[0] || pf[i + 1] != pf[1] || pf[i + 2] != pf[2] || pf[i + 3] != pf[3]) {
+            has_contrast = 1;
+            break;
+          }
+        }
+      }
+      int ok_buf = (pf != NULL && pr != NULL && wf > 0 && hf > 0 && wf == wr && hf == hr && has_contrast);
+      int eq = ok_buf && memcmp(pf, pr, (size_t)wf * (size_t)hf * 4u) == 0;
+      CHECK(tm_f[0] > 0.0 && tm_c[0] > 0.0 && tm_r[0] > 0.0 && eq);
+      printf("apple_render_batch_test: %s (%.3gx): memcmp=%d, n=%d\n", cases[ci].name, sc, eq ? 0 : 1, ns);
+      free(pf); free(pr); free(sf.d); free(sr.d);
+    }
+    mb_render_init_offscreen(400, 320, 2);
+  }
   if (failed == f0) printf("apple_render_batch_test: rounded_clip_culling_parity ok\n");
 }
 
