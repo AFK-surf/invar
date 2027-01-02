@@ -68,7 +68,7 @@ pub fn liquid_toast_node(
       let drag_start_x = ui::ref_new(0.0)
       s
       .row(view::Live::Is(true))
-      .lines_up(view::Live::Is(Some(view::Along::Start)))
+      .lines_up_first_line(true)
       .gap(view::Live::Is(ovl_toast_gap))
       .padding(view::Live::Is((ovl_toast_px, ovl_toast_py, ovl_toast_pr, ovl_toast_py)))
       .radius(view::Live::Is(ovl_toast_radius))
@@ -114,7 +114,6 @@ pub fn liquid_toast_node(
         let _ = ic
         .width(view::Live::Is(Some(ovl_toast_icon_size)))
         .height(view::Live::Is(Some(ovl_toast_icon_size)))
-        .margin(view::Live::Is((0.0, ovl_first_line_icon_pt, 0.0, 0.0)))
         .shrink(view::Live::Is(0.0))
         .shapes(view::Live::By(fn() { ovl_status_shapes(status, ovl_toast_icon_size, ovl_status_color(status, is_dark_in(ic))) }))
       })
@@ -611,13 +610,6 @@ fn ovl_list_items(rows : Array[LiquidListRow]) -> Array[LiquidListItem] {
   out
 }
 
-/// Top margin that puts a row's 13pt trailing value on its 14pt title's baseline: the difference of the two line
-/// boxes' baselines as the host sets them (`ui::line_baseline`), else the line-box centring `ovl_first_line_sub_pt`.
-fn ovl_value_baseline_pt() -> Double {
-  let d = ui::line_baseline(ovl_list_first_line_h, size=ovl_type_body) - ui::line_baseline(ovl_type_sub * 1.4, size=ovl_type_sub)
-  if d >= 0.0 && d <= ovl_list_first_line_h - ovl_type_sub * 1.4 { d } else { ovl_first_line_sub_pt }
-}
-
 fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem], loc~ : String = "") -> Unit {
   let row = fn() -> LiquidListRow { item_sig.get().row }
   let title_ink = fn() -> Int64 {
@@ -628,7 +620,6 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
     ic
     .width(view::Live::Is(Some(ovl_toast_icon_size)))
     .height(view::Live::Is(Some(ovl_toast_icon_size)))
-    .margin(view::Live::Is((0.0, ovl_first_line_icon_pt, 0.0, 0.0)))
     .shrink(view::Live::Is(0.0))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
@@ -647,9 +638,7 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
     })
   })
   r.show(fn() { row().value != "" }, fn(v : view::View) -> Unit {
-    // (on the title's baseline: the two sizes' baselines as the host sets them, the line-box centring where it says none)
     let _ = v
-    .margin(view::Live::By(fn() { (0.0, ovl_value_baseline_pt(), 0.0, 0.0) }))
     .words(view::Live::By(fn() { row().value }), look=words_at(ovl_type_sub))
     .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(v)) }))
   })
@@ -657,7 +646,6 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
     let _ = ch
     .width(view::Live::Is(Some(ovl_list_chevron)))
     .height(view::Live::Is(Some(ovl_list_chevron)))
-    .margin(view::Live::Is((0.0, ovl_first_line_chevron_pt, 0.0, 0.0)))
     .shrink(view::Live::Is(0.0))
     .shapes(view::Live::By(fn() { ovl_chevron_right_shapes(ovl_list_chevron, ovl_muted_ink(is_dark_in(ch))) }))
   })
@@ -841,7 +829,7 @@ pub fn liquid_list_node(
             fn(r : view::View, btn : headless::Button) -> Unit {
               r
               .row(view::Live::Is(true))
-              .lines_up(view::Live::Is(Some(view::Along::Start)))
+              .lines_up_first_line(true)
               .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
               .padding(view::Live::By(fn() {
                 let rpx = row_px_by()
@@ -866,7 +854,7 @@ pub fn liquid_list_node(
           // (the row is the slot itself: what the card lays out, joins and draws its lines between)
           slot
           .row(view::Live::Is(true))
-          .lines_up(view::Live::Is(Some(view::Along::Start)))
+          .lines_up_first_line(true)
           .min_height(view::Live::Is(Some(ovl_list_row_min_h)))
           .padding(view::Live::By(fn() {
             let rpx = row_px_by()
@@ -940,7 +928,7 @@ pub fn liquid_disclosure_node(
       fn(hdr : view::View, d : headless::Disclosure) -> Unit {
         hdr
         .row(view::Live::Is(true))
-        .lines_up(view::Live::Is(Some(view::Along::Start)))
+        .lines_up_first_line(true)
         .lies_along(view::Live::Is(view::Lies::Between))
         .padding(view::Live::Is((ovl_disc_hdr_px, ovl_disc_hdr_py, ovl_disc_hdr_px, ovl_disc_hdr_py)))
         .gap(view::Live::Is(ovl_list_row_gap))
@@ -969,7 +957,6 @@ pub fn liquid_disclosure_node(
           let _ = ch
           .width(view::Live::Is(Some(ovl_disc_chevron)))
           .height(view::Live::Is(Some(ovl_disc_chevron)))
-          .margin(view::Live::Is((0.0, ovl_first_line_chevron_pt, 0.0, 0.0)))
           .shrink(view::Live::Is(0.0))
           .turn(view::Live::By(fn() { chev_turn.shown(ch) }))
           .shapes(view::Live::By(fn() { ovl_chevron_right_shapes(ovl_disc_chevron, ovl_muted_ink(is_dark_in(ch))) }))

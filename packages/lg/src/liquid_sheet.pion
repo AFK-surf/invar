@@ -450,16 +450,15 @@ pub fn liquid_sheet_node(
                   slop=ui::touch_slop(),
                   from_presses=true,
                 )
-                // Header row: optional leading `<` (when stepped) + title/subtitle + optional trailing `×`
-                // - Compact (< 600pt): iOS 27 `r=38pt` pane, `16pt` inset; root omits both `<` and `×` and centers
-                //   the title under the grabber (`y_mid = 38pt`); stepped shows symmetric `44x44pt` (`r=22pt`,
-                //   `16 + 22 == 38pt` concentric) `<` at `(16, 16)` and `×` at `(sw - 60, 16)`.
-                // - Wide (>= 600pt): keeps trailing `×` (`30pt` visual / `36pt` hit, `12pt` pad, `15 + 12 == 27pt`)
-                //   and adds matching leading `<` when stepped.
+                // Wide sheets reserve a separate band for the grabber. Back, the
+                // title and Close share one first-line alignment context below it.
+                // A phone keeps its 44pt corner buttons at the 16pt inset. Only the
+                // root page, with no buttons, needs extra room above the title.
+                let grab_top = 6.0
                 handle.box(fn(hdr : view::View) -> Unit {
                   hdr
                   .row(view::Live::Is(true))
-                  .lines_up(view::Live::Is(Some(view::Along::Start)))
+                  .lines_up_first_line(true)
                   .lies_along(view::Live::Is(view::Lies::Between))
                   .padding(view::Live::By(fn() {
                     let stepped = is_stepped()
@@ -471,7 +470,12 @@ pub fn liquid_sheet_node(
                     }
                     let pad_l = if stepped { corner_pad } else { ovl_sheet_pad }
                     let pad_r = if compact && !stepped { ovl_sheet_pad } else { corner_pad }
-                    (pad_l, corner_pad, pad_r, ovl_sheet_gap - 4.0)
+                    let top = if compact && !stepped {
+                      corner_pad + 11.0
+                    } else {
+                      dmax(corner_pad, grab_top + ovl_sheet_grabber_h + 2.0)
+                    }
+                    (pad_l, top, pad_r, ovl_sheet_gap - 4.0)
                   }))
                   hdr.show(
                     is_stepped,
@@ -494,18 +498,12 @@ pub fn liquid_sheet_node(
                     at_once=true,
                   )
                   hdr.box(fn(titles : view::View) -> Unit {
-                    // Top clearance keeps the title below the overlaid top-center grabber capsule
-                    // (compact: pad_t=16 + 11 = 27pt -> title y_mid ~38pt aligned with 44pt corner buttons).
                     titles
                     .grow(view::Live::Is(1.0))
                     .shrink(view::Live::Is(1.0))
                     .basis(view::Live::Is(Some(0.0)))
                     .min_width(view::Live::Is(Some(0.0)))
                     .gap(view::Live::Is(ovl_text_gap))
-                    .padding(view::Live::By(fn() {
-                      let top_gap = if is_compact() { 11.0 } else { 12.0 }
-                      (0.0, top_gap, 0.0, 0.0)
-                    }))
                     titles.box(fn(w : view::View) -> Unit {
                       let _ = w
                       .words(view::Live::By(title), look=words_at(ovl_type_title, weight=ovl_weight_semibold, wrap=true))
@@ -528,7 +526,7 @@ pub fn liquid_sheet_node(
                     at_once=true,
                   )
                 })
-                // Top-center drag-indicator capsule overlaid at top edge so it never pushes header buttons downward.
+                // The grabber stays at the top edge on both layouts.
                 // Only non-detent sheets mark `grab_wrap` as `points(false)` so the static grabber stays click-through;
                 // detent sheets host an interactive `Expand Sheet` / `Collapse Sheet` button inside `grab_wrap`, and
                 // `grab_wrap` itself carries no pointer handlers so it never intercepts `hdr` buttons.
@@ -553,8 +551,8 @@ pub fn liquid_sheet_node(
                         .height(view::Live::Is(Some(24.0)))
                         .radius(view::Live::Is(12.0))
                         .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                        .lies_along(view::Live::By(fn() { if is_compact() { view::Lies::Start } else { view::Lies::Middle } }))
-                        .padding(view::Live::By(fn() { if is_compact() { (0.0, 6.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
+                        .lies_along(view::Lies::Start)
+                        .padding((0.0, grab_top, 0.0, 0.0))
                         lg_focus_ring_btn(gb, btn)
                         let _ = gb.box(fn(grab : view::View) -> Unit {
                           let _ = grab
@@ -567,7 +565,7 @@ pub fn liquid_sheet_node(
                     )
                   } else {
                     let _ = grab_wrap.box(fn(grab_slot : view::View) -> Unit {
-                      grab_slot.padding(view::Live::By(fn() { (0.0, if is_compact() { 6.0 } else { 8.0 }, 0.0, 0.0) }))
+                      grab_slot.padding((0.0, grab_top, 0.0, 0.0))
                       let _ = grab_slot.box(fn(grab : view::View) -> Unit {
                         let _ = grab
                         .width(view::Live::By(fn() { Some(grab_w()) }))

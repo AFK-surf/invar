@@ -187,7 +187,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ### 12. `lg::liquid_list_node` & `lg::LiquidListRow`
 - **适用场景**：设置页与分组列表容器。页面画布上多行分组列表与 `SurfaceCard` / `SurfaceSection` / `Panel` 统一为固定 **`28pt`** 圆角卡片（`pad = 8`，40pt 行为 **`20pt` 胶囊**，`8 + 20 == 28pt` 四角严格同心，含首末行 hover/active 高亮；行内左右 `12pt`，文字齐平 **`20pt`** 且顶底距 **`18.2pt`** 与 `SurfaceSection` 一致；分隔线从文字起点缩进至行尾 `20pt` 齐平）；单行分组（如 Sign Out）保持 40pt / `20pt` 胶囊（`pad = 0`、左右 `20pt`）。在 Drawer / Sheet / Dialog / Popover / Panel / SurfaceCard / Disclosure 内省略 `flat` 即无外框（杜绝卡片套卡片），行高亮一律胶囊 `row_radius = 20`（在 `pad=0` 的 `28pt` 卡片内自动补 `8pt` 同心内距，`8 + 20 == 28`），默认无分割线、行距 2pt；显式 `flat=false` 时卡片取 `max(R − pad, 12)` 同心块。仅悬浮弹层独立列表显式传 `glass=true`。
-- **行对齐**：行最小高 40pt，`py = (40 - 19.6) / 2 = 10.2`，单行严格上下居中；`Along::Start` 让折行标题与 `subtitle` 多行行的 icon / value / chevron 对齐首行（icon `0.8`、chevron `2.8`、value 按 `ui::line_baseline` 落在标题基线上）。
+- **行对齐**：行最小高 40pt，`py = (40 - 19.6) / 2 = 10.2`，单行严格上下居中；`lines_up_first_line(true)` 将图标、值和箭头的中线对齐标题首行中线，标题折行或带副标题时仍保持对齐。
 - **签名**：`pub fn liquid_list_node(parent : view::View, rows : () -> Array[LiquidListRow], header~ : () -> String = fn() { "" }, footer~ : () -> String = fn() { "" }, dividers? : Bool, flat? : Bool, glass~ : Bool = false, radius? : Double, loc~ : String = "") -> view::View`；JSX：`<lg::List rows={...} header="..." flat? dividers? radius? />`
 
 ### 13. `lg::liquid_disclosure_node` / `<lg::Disclosure>`

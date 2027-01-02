@@ -589,13 +589,9 @@ let ovl_tooltip_radius : Double = ovl_tooltip_py + ovl_type_sub * 1.4 / 2.0
 /// A list row's first line box (body words at `words_at`'s 1.4 line height): 19.6pt.
 let ovl_list_first_line_h : Double = ovl_type_body * 1.4
 /// A list row's vertical padding: what centres one first line in the row's minimum height
-/// (`10.2 + 19.6 + 10.2 == 40`). Rows lay out `Along::Start`, so a wrapped title or a subtitle grows the row
+/// (`10.2 + 19.6 + 10.2 == 40`). Rows align their first lines, so a wrapped title or a subtitle grows the row
 /// downward while every trailing part stays on the first line.
 let ovl_list_row_py : Double = (ovl_list_row_min_h - ovl_list_first_line_h) / 2.0
-/// Top margins that centre an 18pt icon, a 14pt chevron and 13pt words on that first line box.
-let ovl_first_line_icon_pt : Double = (ovl_list_first_line_h - ovl_toast_icon_size) / 2.0
-let ovl_first_line_chevron_pt : Double = (ovl_list_first_line_h - ovl_list_chevron) / 2.0
-let ovl_first_line_sub_pt : Double = (ovl_list_first_line_h - ovl_type_sub * 1.4) / 2.0
 
 /// Map `headless::Placement` to `View::beside` `(Side, Along)`.
 fn ovl_beside_of(p : headless::Placement) -> (view::Side, view::Along) {

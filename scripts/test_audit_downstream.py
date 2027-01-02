@@ -31,8 +31,12 @@ CODES = (
     "INVAR_E022_WEB_ENV_PSEUDO_RPC",
     "INVAR_E023_INVALID_AUDIT_ALLOWLIST",
     "INVAR_W007_STALE_AUDIT_ALLOWLIST",
+    "INVAR_W008_MANUAL_FIRST_LINE_OFFSET",
+    "INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC",
+    "INVAR_W010_EMPTY_TRACKS_NOOP",
+    "INVAR_W011_FIRST_LINE_OVERRIDE",
 )
-E019, E020, E021, E022, E023, W007 = CODES
+E019, E020, E021, E022, E023, W007, W008, W009, W010, W011 = CODES
 
 
 def _load_cli():
@@ -69,14 +73,14 @@ class App:
     def allow(self, entries, version=1):
         self.write(".invar-audit-allowlist.json", json.dumps({"version": version, "entries": entries}, indent=2))
 
-    def audit(self):
+    def audit(self, layout_only=False):
         diags = []
 
         def add(code, severity, file_path, line, message, fixit):
             diags.append({"code": code, "severity": severity, "file": file_path, "line": line,
                           "message": message, "fixit": fixit})
 
-        CLI._run_downstream_redline_audit(self.root, add)
+        CLI._run_downstream_redline_audit(self.root, add, layout_only=layout_only)
         return diags
 
 
@@ -114,6 +118,235 @@ class DownstreamRedlines(unittest.TestCase):
         case("src/lookup.pion", 'ui::env(/* a /* b */ c */\n"__q")', E022)
         case("web/value.ts", 'hostapi::env( /* comment */ "__q")', E022)
         self.assertEqual(redlines(self.app.audit()), sorted(hits))
+
+    def test_layout_and_native_filters_are_independent(self):
+        # A file can be a candidate for neither family, either one, or both.
+        row = "<Row align={.FirstLine}><Box lined_up={Some(.Start)} /></Row>"
+        self.app.write("src/layout.pion", row)
+        with mock.patch.object(CLI, "_blank_source", side_effect=AssertionError("no native candidate")):
+            self.assertEqual(self.only(W011)[0], [("src/layout.pion", 1)])
+        self.app.write("src/layout.pion", row + '\nui::env("__key")')
+        self.assertEqual(redlines(self.app.audit()), sorted([
+            (W011, "src/layout.pion", 1, "warning"), (E022, "src/layout.pion", 2, "error")]))
+        self.assertEqual(redlines(self.app.audit(layout_only=True)), [(W011, "src/layout.pion", 1, "warning")])
+
+    def test_first_line_builder(self):
+        self.app.write("src/a.pion", """fn make(r : view::View) {
+  r.row(true).gap(6.0)
+   .lines_up_first_line(view::Live::Is(true))
+  r.show(fn() { ready() }, fn(slot : view::View) -> Unit {
+    slot.lined_up(Some(view::Along::Start))
+  })
+  headless::button(r, label, fn(_) { act() }, fn(b : view::View, state : headless::Button) {
+    b.width(28.0)
+     .lined_up(/* deliberate */ Some(.End))
+    b.lines_up(Some(Along::End))
+  })
+  r.box(fn(c) { c.lined_up(.Is(Some(.Start))) })
+  let c = r.box(fn(_) {})
+  c.lined_up(Some(.End))
+  r.box(fn(_) {}).lined_up(Some(.Start))
+  r.lines_up(Some(.Start))
+  r.box(fn(c) { c.lined_up(Some(.End)) })
+}""")
+        expected = [("src/a.pion", i) for i in (5, 9, 10, 12, 14, 15, 16)]
+        hits, diags = self.only(W011)
+        self.assertEqual(hits, expected)
+        self.assertTrue(all(d["severity"] == "warning" for d in diags))
+        for d in diags:
+            self.assertIn("<ui::Row align={.FirstLine}>", d["message"])
+            self.assertIn(".lines_up_first_line(true)", d["message"])
+            self.assertIn("Start/End", d["fixit"])
+        self.assertIn("lined_up", diags[0]["fixit"])
+        self.assertIn("inner .lines_up", diags[2]["fixit"])
+        self.assertIn("later .lines_up", diags[-1]["fixit"])
+
+    def test_first_line_control_content_and_siblings(self):
+        self.app.write("src/press.pion", """fn make(row : view::View) {
+  row.lines_up_first_line(true)
+  row.box(fn(b) {
+    b.row(true).lines_up(Some(view::Along::Start)).on_press(fn() { act() })
+  })
+  row.box(fn(b) {
+    b.row(true).on_press(fn() { act() })
+    b.lines_up(Some(.End))
+  })
+  row.box(fn(col) {
+    col.lines_up(Some(.End))
+    col.box(fn(col) { col.on_press(fn() { act() }) })
+  })
+  let btn = headless::button(row, label, action, fn(v, state) { make(v) })
+  btn.lined_up(Some(.Start))
+  <Box in={row} lined_up={Some(.End)} />
+}
+#|<Row align={.FirstLine}><Box lined_up={Some(.Start)} /></Row>
+""")
+        self.assertEqual(self.only(W011)[0], [("src/press.pion", i) for i in (4, 8, 15, 16)])
+
+    def test_first_line_jsx(self):
+        self.app.write("src/list.pion", """<ui::Row align={.FirstLine}>
+  <ui::Box lined_up={Some(.Start)} />
+  <Box ref_view={fn(b) { if a() { f(b) } }} />
+  if ready() {
+    <><Box lined_up={view::Live::Is(Some(view::Along::End))} /></>
+  }
+  <ui::Box row align={view::RowAlign::FirstLine}>
+    <Box
+      lined_up={Some(Along::Start)}
+    />
+  </ui::Box>
+  <Other><Box lined_up={Some(.End)} /></Other>
+  <Box in={another} lined_up={Some(.Start)} />
+</ui::Row>
+<Box row align={.FirstLine}><Button lined_up={Some(.End)} /></Box>
+""")
+        self.assertEqual(self.only(W011)[0], [("src/list.pion", i) for i in (2, 5, 9, 15)])
+
+    def test_first_line_static_builder(self):
+        self.app.write("src/rows.pion", """r.align_items(.FirstLine)
+r.box(fn(c) { c.lined_up(Some(.Start)) })
+r.align_items(view::RowAlign::BlockMiddle(2))
+r.box(fn(c) { c.lined_up(Some(.End)) })
+r.align_items(view::RowAlign::FirstLine).align_items(.End)
+r.align_items(.FirstLine).align_items(view::RowAlign::Place(.Start))
+r.align_items(.FirstLine).align_items(.Place(.End))
+r.align_items(.FirstLine).align_items(.Place(.Middle))
+""")
+        self.assertEqual(self.only(W011)[0], [("src/rows.pion", i) for i in (2, 5, 6, 7)])
+
+    def test_first_line_scope(self):
+        self.app.write("src/ok.pion", """fn a(r : view::View) {
+  let text = "r.lines_up_first_line(true)"
+  /* nested /* comment */ r.lines_up_first_line(true) */
+  r.box(fn(c) { c.lined_up(Some(.End)) })
+  r.lines_up_first_line(false)
+  r.box(fn(c) { c.lined_up(Some(.End)) })
+  r.lines_up_first_line(true).lined_up(Some(.Start))
+  other.box(fn(c) { c.lined_up(Some(.Start)) })
+  r.box(fn(c) {
+    c.lines_up(Some(.End))
+    c.box(fn(g) { g.lined_up(Some(.Start)) })
+    c.lined_up(Some(.Middle))
+    if x { let c = other() ; c.lined_up(Some(.Start)) }
+  })
+  r.lines_up_baseline(true)
+  r.box(fn(c) { c.lined_up(Some(.End)) })
+}
+fn b(r : view::View) { r.box(fn(c) { c.lined_up(Some(.Start)) }) }
+<Row align={.Middle}><Box lined_up={Some(.Start)} /></Row>
+<Row align={.Baseline}><Box lined_up={Some(.End)} /></Row>
+<Box align={.Start}><Box lined_up={Some(.Start)} /></Box>
+<ui::Row align={.FirstLine}><Box lined_up={None} /><Box lined_up={Some(.Middle)} /></ui::Row>
+<ui::Row align={.FirstLine} />
+<ui::Box lined_up={Some(.End)} />
+""")
+        self.app.write("src/bad_test.pion", "<Row align={.FirstLine}><Box lined_up={Some(.End)} /></Row>")
+        self.assertEqual(self.only(W011)[0], [])
+
+    def test_first_line_checkout_and_allowlist(self):
+        self.app.write("src/a.pion", """<Row align={.FirstLine}>
+  <Box lined_up={Some(.Start)} />
+  <Box lined_up={Some(.End)} /> // invar-audit-allow: INVAR_W011_FIRST_LINE_OVERRIDE
+</Row>""")
+        hits = []
+        CLI._run_downstream_redline_audit(self.app.root, lambda *d: hits.append(d[:4]), layout_only=True)
+        self.assertEqual(hits, [(W011, "warning", "src/a.pion", 2)])
+        self.app.allow([{"code": W011, "path": "src/a.pion", "symbol": "lined_up", "reason": "intentional"}])
+        self.assertEqual(self.app.audit(), [])
+
+    def test_first_line_builder_return_and_alias(self):
+        self.app.write("src/row.pion", """fn make(r : view::View) {
+  r.lines_up_first_line(true)
+  headless::button(r, label, action, fn(v, state) {}).lined_up(Some(.End))
+  let child = r.box(fn(_) {})
+  child.row(true).on_press(do_it)
+  child.lines_up(Some(.Start))
+  r.align_items(.End)
+  r.box(fn(c) { c.lined_up(Some(.Start)) })
+}""")
+        self.assertEqual(self.only(W011)[0], [("src/row.pion", i) for i in (3, 6, 7)])
+
+    def test_first_line_slot_result_is_not_the_parent(self):
+        for method in ("show", "pick", "each", "each_of", "boundary"):
+            with self.subTest(method=method):
+                self.app.write("src/slot.pion", """fn row(r : view::View) {
+  r.lines_up_first_line(true)
+  r.%s(make, fn(slot) { make(slot) }).lines_up(Some(.Start))
+  r.box(fn(c) { c.lined_up(Some(.End)) })
+}""" % method)
+                self.assertEqual(self.only(W011)[0], [("src/slot.pion", 4)])
+
+    def test_first_line_clickable_columns_align_horizontally(self):
+        self.app.write("src/card.pion", """r.lines_up_first_line(true)
+r.box(fn(c) { c.lines_up(Some(.Start)).on_press(open) })
+r.box(fn(c) { c.on_press(open).row(false).lines_up(Some(.End)) })
+r.box(fn(c) { c.row(true).on_press(open).lines_up(Some(.End)) })
+r.box(fn(c) { c.on_press(open).lined_up(Some(.Start)) })
+r.box(fn(c) { c.row(true).lines_up(Some(.Start)) })
+headless::button(r, label, open, fn(c, state) { c.lines_up(Some(.Start)) })
+""")
+        self.assertEqual(self.only(W011)[0], [("src/card.pion", n) for n in (4, 5, 7)])
+
+    def test_first_line_show_contents_passes_through(self):
+        self.app.write("src/show.pion", """<ui::Row align={.FirstLine}>
+  <Show contents><Box lined_up={Some(.Start)} /></Show>
+  <ui::Show when={ready} contents={true}>
+    <Show contents><Button lined_up={Some(.End)} /></Show>
+    <Box in={another} lined_up={Some(.End)} />
+  </ui::Show>
+  <Show contents={false}><Box lined_up={Some(.End)} /></Show>
+  <Show><Box lined_up={Some(.End)} /></Show>
+  <ui::Show in={other} contents><Box lined_up={Some(.Start)} /></ui::Show>
+</ui::Row>
+""")
+        self.assertEqual(self.only(W011)[0], [("src/show.pion", 2), ("src/show.pion", 4)])
+
+    def test_first_line_on_returned_row_and_replaced_alignment(self):
+        self.app.write("src/chain.pion", """let row : view::View = root.box(make).row(true).lines_up_first_line(true)
+row.box(fn(c) { c.lined_up(Some(.Start)) })
+row.align_items(.BlockMiddle(2))
+row.box(fn(c) { c.lined_up(Some(.End)) })
+row.lines_up_first_line(true)
+row.center()
+row.box(fn(c) { c.lined_up(Some(.Start)) })
+root.box(fn(c) { c.lined_up(Some(.Start)) })
+""")
+        self.assertEqual(self.only(W011)[0], [("src/chain.pion", 2)])
+
+    def test_first_line_typed_child(self):
+        self.app.write("src/typed.pion", """r.lines_up_first_line(true)
+let c : view::View = r.box(make)
+c.lined_up(Some(.End))
+let mut d : View = r.show(ready, make)
+d.lined_up(Some(.Start))
+let e : view::View = other.box(make)
+e.lined_up(Some(.End))
+""")
+        self.assertEqual(self.only(W011)[0], [("src/typed.pion", 3), ("src/typed.pion", 5)])
+
+    def test_first_line_in_jsx_attribute_closure(self):
+        self.app.write("src/attrs.pion", """<Card body={fn(r) {
+  r.row(true).lines_up_first_line(true)
+  r.box(fn(c) { c.lined_up(Some(.Start)) })
+  <Row align={.FirstLine}><Box lined_up={Some(.End)} /></Row>
+}} />
+r.box(fn(c) { c.lined_up(Some(.End)) })
+""")
+        self.assertEqual(self.only(W011)[0], [("src/attrs.pion", 3), ("src/attrs.pion", 4)])
+
+    def test_first_line_let_press_after_alignment(self):
+        self.app.write("src/order.pion", """r.lines_up_first_line(true)
+let c = r.box(make)
+c.row(true).lines_up(Some(.End))
+c.on_press(open)
+let d = r.box(make)
+d.row(true).lines_up(Some(.Start))
+if active { let d = other.box(make) ; d.on_press(open) }
+let col = r.box(make)
+col.lines_up(Some(.End))
+col.on_press(open)
+""")
+        self.assertEqual(self.only(W011)[0], [("src/order.pion", 3)])
 
     def test_e019_legacy_bridge_and_private_symbols(self):
         self.app.write("native/glue.c", "\n".join([
@@ -320,6 +553,48 @@ class DownstreamRedlines(unittest.TestCase):
         self.app.write("invar/scripts/invar", "")
         self.app.write("invar/packages/host/native/apple_net.m", "NSURLSession *s;\n")
         self.assertEqual(redlines(self.app.audit()), [])
+
+    def test_layout_warnings_and_waivers(self):
+        path = "src/row.pion"
+        cases = [
+            (W008, "margin", "v.margin(fn() { (0.0, (line - d) / 2.0, gap, 0.0) })"),
+            (W008, "offset", "v.offset((0.0, (theme::style_line_of(v, style) - icon) / 2))"),
+            (W009, "text", "let w = text.length().to_double() * st.size() * k * 0.62"),
+            (W010, "tracks", "v.tracks(fn() { [] }, room, share)"),
+        ]
+        self.app.write(path, "\n".join(expr for _, _, expr in cases))
+        self.assertEqual(redlines(self.app.audit()), sorted(
+            (code, path, i, "warning") for i, (code, _, _) in enumerate(cases, 1)))
+        self.app.allow([dict(code=c, path=path, symbol=s, reason="test") for c, s, _ in cases])
+        self.assertEqual(self.app.audit(), [])
+        self.app.allow([])
+        self.app.write(path, "\n".join(f"{expr} // invar-audit-allow: {c}" for c, _, expr in cases))
+        self.assertEqual(self.app.audit(), [])
+
+    def test_layout_only_stale_entries(self):
+        self.app.allow([dict(code=c, path="src/page.pion", symbol="unused", reason="test")
+                        for c in (E019, E020, E021, E022, W008, W009, W010)])
+        stale = self.app.audit(layout_only=True)
+        self.assertEqual([d["code"] for d in stale], [W007] * 3)
+        for d, code in zip(stale, (W008, W009, W010)):
+            self.assertIn(code, d["message"])
+        self.assertEqual([d["code"] for d in self.app.audit()], [W007] * 7)
+
+    def test_layout_boundaries(self):
+        self.app.write("src/page.pion", "\n".join([
+            "v.margin(fn() {", "  let top = (line() - d) / 2.0", "  (0, top, 0, 0) })",
+            "x.length() * px * 0.5", "y.length() * px * 0.650",
+            "v.offset((0, (height - icon) / 2))", "let outside = (line - d) / 2",
+            "x.length() * px * 0.651", "n.length() * px * 0.49",
+            "v.tracks(fn() { rows }, room, share)", "// v.tracks(fn() { [] })",
+            'let sample = "v.margin((line - h) / 2)"',
+            "let measure = table.tracks(fn() { [] }, room, share)", "(measure.of)([cells])",
+        ]))
+        self.assertEqual(redlines(self.app.audit()), [
+            (W008, "src/page.pion", 2, "warning"),
+            (W009, "src/page.pion", 4, "warning"),
+            (W009, "src/page.pion", 5, "warning"),
+        ])
 
     def test_inline_allow(self):
         self.app.write("native/net.c", "\n".join([
@@ -778,6 +1053,7 @@ class Cli(unittest.TestCase):
             app = App(td)
             app.write("native/net.c", "void f(void) { WinHttpOpen(0, 0, 0, 0, 0); mb_post(); }\n")
             app.allow([{"code": E020, "path": "native/net.c", "symbol": "WinHttpOpen", "reason": "migrating"}])
+            app.write("src/row.pion", "<ui::Row align={.FirstLine}><ui::Box lined_up={Some(.Start)} /></ui::Row>")
             # a copy of the Invar repository is never held to the app red lines, wherever it is
             copy = os.path.join(td, "invar_copy")
             os.makedirs(os.path.join(copy, "scripts"))
@@ -807,7 +1083,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((rc, d["error_count"], d["warning_count"]), (0, 0, 0), d["diagnostics"])
         d, rc = json.loads(out["app"][0]), out["app"][1]
         self.assertNotEqual(rc, 0)
-        self.assertEqual(redlines(d["diagnostics"]), [(E019, "native/net.c", 1, "error")])
+        self.assertEqual(redlines(d["diagnostics"]), [(E019, "native/net.c", 1, "error"), (W011, "src/row.pion", 1, "warning")])
         self.assertEqual(redlines(json.loads(out["copy"][0])["diagnostics"]), [])
 
 

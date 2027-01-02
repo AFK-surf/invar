@@ -1,0 +1,60 @@
+import "flex"
+import "signals"
+
+test "first_line: a block declaration lives with the row and survives no reuse" {
+  let show = signals::signal(true)
+  let plain = signals::signal(false)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    root.show(fn() { show.get() }, fn(slot) {
+      slot.row(true).align_items(.BlockMiddle(3))
+      ids.push(slot.id())
+    }, at_once=true)
+    root.show(fn() { plain.get() }, fn(slot) {
+      slot.row(true).center()
+      ids.push(slot.id())
+    }, at_once=true)
+  })
+  t.frame(320.0, 100.0, now=0.0)
+  debug_assert(t.block_middle_lines(ids[0]) == Some(3), "explicit line limit")
+  debug_assert(t.nodes[ids[0].at].flex.style.align_items() == flex::Center, "centred layout")
+  show.set(false)
+  t.frame(320.0, 100.0, now=16.0)
+  debug_assert(t.block_middle_lines(ids[0]) is None, "disposed row")
+  plain.set(true)
+  t.frame(320.0, 100.0, now=32.0)
+  debug_assert(ids[0].at == ids[1].at && ids[0].gen != ids[1].gen, "recycled slot")
+  debug_assert(t.block_middle_lines(ids[1]) is None, "plain middle inherited no declaration")
+  t.root().align_items(.BlockMiddle(2))
+  debug_assert(t.block_middle_lines(t.root().id()) == Some(2), "two-line limit")
+  t.dispose()
+  debug_assert(t.block_middle_lines(ids[1]) is None, "disposed tree")
+}
+
+test "first_line: only the last cross-axis binding owns a block declaration" {
+  let on = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    for i in 0..<5 {
+      root.box(fn(r) {
+        r.row(true).align_items(fn() { if on.get() { .BlockMiddle(2) } else { .Place(.Middle) } })
+        match i {
+          0 => r.align_items(.Middle)
+          1 => r.center()
+          2 => r.align_items(.Baseline)
+          3 => r.align_items(.FirstLine)
+          _ => r
+        }
+        ids.push(r.id())
+      })
+    }
+  })
+  for i in 0..<3 {
+    on.set(i != 1)
+    t.frame(320.0, 100.0, now=i.to_double() * 16.0)
+    for j, id in ids {
+      debug_assert(t.block_middle_lines(id) == (if j == 4 && i != 1 { Some(2) } else { None }), "binding \{j}, frame \{i}")
+    }
+  }
+  t.dispose()
+}

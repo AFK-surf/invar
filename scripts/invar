@@ -4003,13 +4003,15 @@ def _strip_c_comments_and_strings(src):
     return "".join(out)
 
 
-def _c_matching_brace(code, open_at):
-    """Offset of the `}` closing the `{` at open_at in comment- and string-free C, or -1."""
+def _matching_close(code, open_at):
+    """Offset of the matching brace or parenthesis in literal- and comment-free code, or -1."""
+    left = code[open_at]
+    right = "}" if left == "{" else ")"
     depth = 0
     for i in range(open_at, len(code)):
-        if code[i] == "{":
+        if code[i] == left:
             depth += 1
-        elif code[i] == "}":
+        elif code[i] == right:
             depth -= 1
             if depth == 0:
                 return i
@@ -4054,12 +4056,18 @@ def _splice_c_lines(src):
 # is W007, so the list only ever shrinks, and an allowlist that is not valid JSON or off its schema is E023 with
 # nothing waived (fail-closed).
 DOWNSTREAM_ALLOWLIST_FILE = ".invar-audit-allowlist.json"
+_LAYOUT_CODES = (
+    "INVAR_W011_FIRST_LINE_OVERRIDE",
+    "INVAR_W008_MANUAL_FIRST_LINE_OFFSET",
+    "INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC",
+    "INVAR_W010_EMPTY_TRACKS_NOOP",
+)
 _DOWNSTREAM_CODES = (
     "INVAR_E019_LEGACY_BRIDGE_OR_PRIVATE_SYMBOL",
     "INVAR_E020_BYPASSED_NATIVE_GLUE",
     "INVAR_E021_DUPLICATE_PACKAGE_NAME",
     "INVAR_E022_WEB_ENV_PSEUDO_RPC",
-)
+) + _LAYOUT_CODES
 _DOWNSTREAM_SKIP_DIRS = {
     ".git", "target", "build", "node_modules", ".pion", "dist", "_build", ".pion_cache", "out", "__pycache__",
 }
@@ -4601,14 +4609,253 @@ def _source_label(src, root):
     return "registry"
 
 
-def _run_downstream_redline_audit(target_dir, add_diag):
-    """E019-E022 over a downstream app's own sources, then the allowlist ratchet (W007 for entries nothing hits)."""
+_LINE = r"(?:line(?:_h|_height)?(?:\(\))?|(?:\w+::)?style_line_of\([^()]*\))"
+_SIZE = r"[\w.:]+(?:\(\))?"
+_HALF_LINE = re.compile(rf"\(\s*(?:{_LINE}\s*-\s*{_SIZE}|{_SIZE}\s*-\s*{_LINE})\s*\)\s*/\s*2(?:\.0+)?(?![\w.])")
+_WIDTH_PRODUCT = (
+    r"\.length\(\)(?:\.to_double\(\))?\s*\*\s*(?:[\w.:]+(?:\([^()]*\))?\s*\*\s*)+"
+    r"0\.(?:5\d*|6[0-4]\d*|650*|6)(?![\w.])"
+)
+
+
+_COUNT_WIDTH = re.compile(r"\b(\w+)" + _WIDTH_PRODUCT)
+_TOKEN_GAP = r"(?:\s|//[^\n]*\n)*"
+_LINE_CANDIDATE = re.compile(_HALF_LINE.pattern.replace(r"\s*", _TOKEN_GAP))
+_WIDTH_CANDIDATE = re.compile(_WIDTH_PRODUCT.replace(r"\s*", _TOKEN_GAP))
+
+
+def _layout_warnings(src, hit):
+    code = _blank_source(src, ".pion", False)
+    for call in re.finditer(r"\.(margin|offset)\s*\(", code):
+        end = _matching_close(code, call.end() - 1)
+        m = _HALF_LINE.search(code, call.end(), end)
+        if m:
+            hit("INVAR_W008_MANUAL_FIRST_LINE_OFFSET", m, call[1],
+                "Manual first-line offset in `" + call[1] + "`", "Use `lines_up_first_line(true)` on the row.",
+                span=(call.start(), end))
+    for m in _COUNT_WIDTH.finditer(code):
+        hit("INVAR_W009_CHAR_COUNT_WIDTH_HEURISTIC", m, m[1],
+            "Estimating text width from a character count",
+            "Measure the text with `words_width` or `words_width_in`, or the view with `Room::wide`.")
+    for m in re.finditer(r"\.tracks\s*\(\s*fn\s*\(\s*\)\s*\{\s*\[\s*\]\s*\}\s*(?=[,)])", code):
+        # Tracks.of can take real cells later, even when the initial supplier is empty.
+        binding = re.search(r"\blet\s+(\w+)\s*=\s*[\w.]+\s*$", code[:m.start()])
+        if binding and re.search(rf"\b{binding[1]}\.of\b", code[m.end():]):
+            continue
+        hit("INVAR_W010_EMPTY_TRACKS_NOOP", m, "tracks",
+            "The tracks supplier always returns an empty array",
+            "Use declarative layout or `Room::wide` when there are no cells to measure.")
+
+
+_FIRST_LINE_EDGE = re.compile(r"(?:Option::|\.)?Some\((?:(?:view::)?Along::|\.)?(?:Start|End)\)")
+_FIRST_LINE_ALIGN = re.compile(r"(?:(?:view::)?RowAlign::|\.)?FirstLine")
+_FIRST_LINE_SETTERS = {"lines_up_first_line", "lines_up", "lines_up_baseline",
+                       "lined_up", "align_items", "center", "row", "on_press"}
+_FIRST_LINE_SLOTS = {"box", "show", "pick", "each", "each_of", "boundary"}
+
+
+def _first_line_warnings(src, hit):
+    """Follow explicit first-line rows and their direct children within one lexical scope."""
+    # Keep offsets for hit() and pair calls before walking them. A callback may
+    # itself contain calls, siblings or another first-line row.
+    src = re.sub(r"(?m)^[ \t]*#\|.*", lambda m: " " * len(m[0]), src)
+    tokens = list(re.finditer(r"\w+(?:::\w+)*|</|/>|=>|->|\S", _strip_pion_comments_and_strings(src)))
+    t = [m[0] for m in tokens] + ["", "", ""]
+    pairs, stack = {}, []
+    for i, s in enumerate(t):
+        if s in ("(", "[", "{"):
+            stack.append(i)
+        elif s in (")", "]", "}") and stack:
+            start = stack.pop()
+            pairs[start] = i
+            pairs[i] = start
+
+    def receiver(dot):
+        # Setters keep their receiver. A box or slot starts a new one.
+        # Use the opening paren to identify that child in callbacks, chains
+        # and let bindings, even when siblings use the same variable name.
+        name = dot - 1
+        child = None
+        while name >= 0 and t[name] == ")" and name in pairs:
+            call = pairs[name]
+            if child is None and t[call - 1].startswith("headless::") and t[call + 2] == ",":
+                return t[call + 1], call
+            if call < 3 or t[call - 2] != ".":
+                return "", None
+            if t[call - 1] in _FIRST_LINE_SLOTS:
+                if child is not None:
+                    return "", None
+                child = call
+            name = call - 3
+        return t[name], child
+
+    def literal(start, end):
+        value = "".join(t[start:end]).split(",", 1)[0]
+        return re.sub(r"^(?:(?:view::)?Live::|\.)?Is\((.*)\)$", r"\1", value)
+
+    def warn(i, target):
+        use = "Use <ui::Row align={.FirstLine}> or .lines_up_first_line(true) on the row."
+        if target == "child":
+            what = "This child overrides its row's first-line alignment"
+            fix = "Remove the child's lined_up Start/End override."
+        elif target == "row":
+            what = "This row replaces its first-line alignment"
+            fix = f"Remove the row's later .{t[i]} Start/End call."
+        else:
+            what = "Check edge-aligned content in this first-line control"
+            fix = f"Remove the control's inner .{t[i]} Start/End or centre its contents with .lines_up(Some(.Middle))."
+        hit("INVAR_W011_FIRST_LINE_OVERRIDE", tokens[i], t[i], what + ". " + use, fix)
+
+    rows, children, scopes, calls, params = set(), {}, [], [], {}
+    bindings = {}  # opening paren of a returned box or slot -> local name
+    horizontal, presses, edges = set(), set(), []
+    jsx, openings = [False], {}
+    for i, s in enumerate(t[:-3]):
+        if i in openings:
+            # Attribute closures may contain their own builders or JSX.
+            # Only start the element's children after its opening tag.
+            jsx.pop()
+            if s == ">":
+                jsx.append(openings[i])
+            continue
+        if s == "<" and t[i + 1] and tokens[i].end() == tokens[i + 1].start() and re.fullmatch(r"(?:\w+::)?[A-Z]\w*", t[i + 1]):
+            tag = t[i + 1]
+            attrs = {}
+            j = i + 2
+            while j < len(tokens) and t[j] not in (">", "/>", "<", "</"):
+                name = t[j]
+                if t[j + 1] in ("=", "=>") and t[j + 2] == "{" and j + 2 in pairs:
+                    end = pairs[j + 2]
+                    attrs[name] = (j, literal(j + 3, end))
+                    j = end + 1
+                else:
+                    attrs[name] = (j, "true" if t[j + 1] != "=" else "")
+                    j += 1
+            if t[j] not in (">", "/>"):
+                continue
+            # An explicit in= changes the parent. A fragment, unlike an
+            # element, leaves Pion's implicit parent unchanged.
+            parent = attrs["in"][1] in rows if "in" in attrs else jsx[-1]
+            if "lined_up" in attrs and parent:
+                k, value = attrs["lined_up"]
+                if _FIRST_LINE_EDGE.fullmatch(value):
+                    warn(k, "child")
+            enabled = {k for k, (_, val) in attrs.items() if val == "true"}
+            row = tag in ("Row", "ui::Row") or (tag in ("Box", "ui::Box") and "row" in enabled)
+            if tag in ("Show", "ui::Show") and "contents" in enabled:
+                openings[j] = parent
+            else:
+                openings[j] = row and "align" in attrs and bool(_FIRST_LINE_ALIGN.fullmatch(attrs["align"][1]))
+            jsx.append(False)
+        elif s == "</" and t[i + 1] != ">" and len(jsx) > 1:
+            jsx.pop()
+        elif s == "(":
+            if t[i - 1] == "fn" and i in pairs and t[i + 1] != ")":
+                # r.box(fn(v) {...}), r.show(test, fn(slot) {...}) or
+                # headless::button(r, ..., fn(b, state) {...}).
+                end = pairs[i] + 1
+                if t[end] == "->":
+                    end += 2
+                if t[end] == "{":
+                    child = None
+                    if calls:
+                        call = calls[-1]
+                        method = t[call - 1]
+                        if method in _FIRST_LINE_SLOTS and t[call - 2] == ".":
+                            parent, nested = receiver(call - 2)
+                            if nested is None and parent in rows:
+                                child = call
+                        elif method.startswith("headless::") and t[call + 1] in rows and t[call + 2] == ",":
+                            child = call
+                    params[end] = (t[i + 1], child)
+            calls.append(i)
+        elif s == ")" and calls:
+            calls.pop()
+        elif s == "{":
+            scopes.append((rows, children))
+            rows, children = rows.copy(), children.copy()
+            if i in params:
+                name, child = params[i]
+                rows.discard(name)
+                children[name] = child
+        elif s == "}" and scopes:
+            rows, children = scopes.pop()
+        elif s == "let":
+            pos = i + 2 if t[i + 1] == "mut" else i + 1
+            name = t[pos]
+            rows.discard(name)
+            children.pop(name, None)
+            eq = pos + 3 if t[pos + 1] == ":" and t[pos + 2] in ("View", "view::View") else pos + 1
+            if eq + 4 < len(tokens) and t[eq] == "=":
+                if t[eq + 2] == "." and t[eq + 3] in _FIRST_LINE_SLOTS and t[eq + 4] == "(":
+                    if name != "_":
+                        bindings[eq + 4] = name
+                    if t[eq + 1] in rows:
+                        children[name] = eq + 4
+                elif t[eq + 1].startswith("headless::") and t[eq + 2] == "(" and t[eq + 3] in rows:
+                    children[name] = eq + 2
+        elif s in _FIRST_LINE_SETTERS and t[i - 1] == "." and t[i + 1] == "(" and i + 1 in pairs:
+            obj, boxed = receiver(i - 1)
+            # let r = parent.box(make).row(true).lines_up_first_line(true)
+            if boxed in bindings:
+                obj, boxed = bindings[boxed], None
+            if not obj:
+                continue
+            if boxed is not None and obj not in rows:
+                continue
+            child = boxed if boxed is not None else children.get(obj)
+            if s == "on_press":
+                if child is not None:
+                    presses.add(child)
+                continue
+            value = literal(i + 2, pairs[i + 1])
+            if s == "row":
+                if child is not None:
+                    if value == "true":
+                        horizontal.add(child)
+                    else:
+                        horizontal.discard(child)
+                continue
+            if s == "align_items":
+                if _FIRST_LINE_ALIGN.fullmatch(value):
+                    s, value = "lines_up_first_line", "true"
+                else:
+                    along = re.fullmatch(r"(?:(?:view::)?RowAlign::|\.)?Place\((.*)\)", value)
+                    s, value = "lines_up", f"Some({along[1] if along else value})"
+            if s == "lined_up":
+                if child is not None and _FIRST_LINE_EDGE.fullmatch(value):
+                    warn(i, "child")
+                continue
+            if s == "lines_up" and _FIRST_LINE_EDGE.fullmatch(value):
+                if boxed is None and obj in rows:
+                    warn(i, "row")
+                elif child is not None:
+                    if t[child - 1].startswith("headless::"):
+                        warn(i, "content")
+                    else:
+                        edges.append((i, child))
+            if boxed is None:
+                if s == "lines_up_first_line" and value == "true":
+                    rows.add(obj)
+                else:
+                    rows.discard(obj)
+
+    # A column aligns its contents horizontally. Only check a plain box's
+    # vertical content alignment once both facts are known, in either order.
+    for i, child in edges:
+        if child in horizontal and child in presses:
+            warn(i, "content")
+
+
+def _run_downstream_redline_audit(target_dir, add_diag, layout_only=False):
+    """Check layout in production Pion sources and apply E019-E022 only to downstream apps."""
     root = os.path.realpath(target_dir)
     hits = []  # (code, rel, line, symbol, message, fixit)
 
     for fp, rel in _downstream_files(root):
         ext = os.path.splitext(fp)[1].lower()
-        if ext not in _E019_EXTS and ext not in _E022_EXTS:
+        layout = ext == ".pion" and not rel.endswith("_test.pion")
+        if not layout and (layout_only or (ext not in _E019_EXTS and ext not in _E022_EXTS)):
             continue
         try:
             with open(fp, "r", encoding="utf-8", errors="replace") as f:
@@ -4619,9 +4866,23 @@ def _run_downstream_redline_audit(target_dir, add_diag):
         # case-sensitive literals, even when comments separate other tokens.
         # E019 covers moonbit.h, moonbit_*, pion_mb_* and private mb_* names.
         # Keep E021 (manifests) and the allowlist checks outside this filter.
-        if not ((ext in _E019_EXTS and ("moonbit" in raw or "mb_" in raw))
-                or (ext in _E020_EXTS and any(api in raw for api in _E020_FIX))
-                or (ext in _E022_EXTS and "::env(" in raw)):
+        check_native = not layout_only and (
+            (ext in _E019_EXTS and ("moonbit" in raw or "mb_" in raw))
+            or (ext in _E020_EXTS and any(api in raw for api in _E020_FIX))
+            or (ext in _E022_EXTS and "::env(" in raw)
+        )
+        need_w008 = (".margin" in raw or ".offset" in raw) and "line" in raw and "/" in raw
+        need_w009 = ".length()" in raw and ("0.5" in raw or "0.6" in raw)
+        need_w011 = layout and ("first_line" in raw or "FirstLine" in raw) and ("lined_up" in raw or "lines_up" in raw or "align_items" in raw)
+        need_w010 = ".tracks" in raw and "[" in raw and "]" in raw
+        # Test the expressions before lexing. Allow line comments between tokens
+        # and leave nested block comments to the lexer.
+        check_layout = layout and (
+            (need_w008 and ("/*" in raw or _LINE_CANDIDATE.search(raw)))
+            or (need_w009 and ("/*" in raw or _WIDTH_CANDIDATE.search(raw)))
+            or (need_w010 and re.search(r"\{\s*(?:\[\s*(?:\]|/)|/[/*])", raw))
+        )
+        if not (check_native or check_layout or need_w011):
             continue
         raw_lines = raw.split("\n")
         starts = [0] + [m.end() for m in re.finditer("\n", raw)]
@@ -4629,11 +4890,18 @@ def _run_downstream_redline_audit(target_dir, add_diag):
         def line_of(off):
             return bisect.bisect_right(starts, off)
 
-        def hit(code, m, symbol, message, fixit):
+        def hit(code, m, symbol, message, fixit, span=None):
             first, last = line_of(m.start()), line_of(max(m.end() - 1, m.start()))
-            if not _downstream_inline_allowed(raw_lines, first, last, code):
+            lo, hi = (line_of(span[0]), line_of(span[1])) if span else (first, last)
+            if not _downstream_inline_allowed(raw_lines, lo, hi, code):
                 hits.append((code, rel, first, symbol, message, fixit))
 
+        if need_w011:
+            _first_line_warnings(raw, hit)
+        if check_layout:
+            _layout_warnings(raw, hit)
+        if not check_native:
+            continue
         # (Pion keeps its strings for E019 too: a Pion extern names its C symbol in one)
         with_strings = _blank_source(raw, ext, keep_strings=True)
         code_txt = with_strings if ext == ".pion" or ext not in _E019_EXTS else _blank_source(raw, ext, False)
@@ -4674,6 +4942,12 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                     f"`env(\"{key}\")` used as a pseudo RPC to the web host",
                     "Use the `webpage` package for page state (location, title, history) instead of `__` env keys.")
 
+    if not layout_only:
+        _duplicate_package_hits(root, hits)
+    _report_audit_hits(root, hits, add_diag, layout_only)
+
+
+def _duplicate_package_hits(root, hits):
     # E021: one package name, two sources, across every pion.toml of the app
     decls = {}  # name -> [(rel toml, line, source)]
     for fp, rel in _downstream_files(root):
@@ -4696,6 +4970,8 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                              f"Point every `{name}` dependency at one source (one git repository and subdir, or one "
                              "path)."))
 
+
+def _report_audit_hits(root, hits, add_diag, layout_only):
     entries = _load_downstream_allowlist(root, add_diag)
     used = set()
     allowed = {(e["code"], e["path"], e["symbol"]): i for i, e in enumerate(entries or [])}
@@ -4704,8 +4980,10 @@ def _run_downstream_redline_audit(target_dir, add_diag):
         if i is not None:
             used.add(i)
             continue
-        add_diag(code, "error", rel, line, message, fixit)
+        add_diag(code, "warning" if code.startswith("INVAR_W") else "error", rel, line, message, fixit)
     for i, e in enumerate(entries or []):
+        if layout_only and e["code"] not in _LAYOUT_CODES:
+            continue
         if i not in used:
             add_diag(
                 "INVAR_W007_STALE_AUDIT_ALLOWLIST",
@@ -5600,7 +5878,7 @@ def _cmd_audit_body(
             if fn == "gles_render.h":
                 for hm in _E017_HELPER_DEF.finditer(code_e017):
                     open_at = hm.end() - 1
-                    close_at = _c_matching_brace(code_e017, open_at)
+                    close_at = _matching_close(code_e017, open_at)
                     if close_at >= 0:
                         allowed.append((open_at, close_at))
             rel_e017 = os.path.relpath(fp_e017, e017_root).replace(os.sep, "/")
@@ -5999,6 +6277,8 @@ def _cmd_audit_body(
     if is_external_app and not _is_invar_checkout(os.path.realpath(target_dir)):
         _run_downstream_redline_audit(target_dir, add_diag)
         _run_retired_app_key_audit(target_dir, add_diag)
+    else:
+        _run_downstream_redline_audit(target_dir or INVAR_ROOT, add_diag, layout_only=True)
 
     # Collect overlapped E007-E010 (reactive static audit) and E011 (legacy m2p artifact guard)
     # results and append diagnostics in deterministic order.
@@ -10778,7 +11058,7 @@ _DOCS_PHRASE_SYNONYMS = (
 )
 
 _DOCS_TERM_SYNONYMS = {
-    "align": ("view::View::lines_up", "view::View::lines_up_first_line", "view::View::lines_up_baseline", "view::View::lined_up", "view::View::tracks"),
+    "align": ("view::View::align_items", "view::RowAlign", "view::View::lines_up", "view::View::lines_up_first_line", "view::View::lines_up_baseline", "view::View::lined_up", "view::View::tracks"),
     "baseline": ("view::View::lines_up_baseline", "view::View::lines_up_first_line"),
     "firsttextbaseline": ("view::View::lines_up_baseline", "view::View::lines_up_first_line"),
     "justify": ("view::View::lies_along", "view::View::justify"),

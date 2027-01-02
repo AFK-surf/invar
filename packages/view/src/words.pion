@@ -2145,7 +2145,7 @@ pub fn View::laid_nowhere(self : View, into on : Live[Bool], loc~ : String = "")
 }
 
 fn apply_lines_up(tree : Tree, at : Int, a : Option[Along]) -> Unit {
-  tree.nodes[at].flex.set_style_align_items(match a {
+  tree.nodes[at].align_children(match a {
     Option::None => flex::Align::Stretch
     Some(Along::Start) => .FlexStart
     Some(Along::Middle) => .Center

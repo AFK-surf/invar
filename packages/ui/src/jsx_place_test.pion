@@ -215,3 +215,77 @@ test "jsx: Row and Col pass basis, fills_across, lined_up, order and margin_auto
     },
   )
 }
+
+///|
+test "jsx first_line: Row and Box use the same line as the builder" {
+  for base in [false, true] {
+    jp_same(
+      "first line and baseline",
+      fn(root, flip, got) {
+        let save = fn(v : view::View) { got.push(v) }
+        let a : view::RowAlign = if base { .Baseline } else { .FirstLine }
+        <Row in={root} align={a}>
+          <Text text="Title" size={18.0} line={25.2} ref_view={save} />
+          <Text text="Detail" size={12.0} line={16.8} ref_view={save} />
+        </Row>
+        <Box in={root} row align={a}>
+          <Text text="Title" size={18.0} line={25.2} ref_view={save} />
+          <Box width={28.0} height=>{ .Pt(if flip.get() { 34.0 } else { 28.0 }) } ref_view={save} />
+        </Box>
+      },
+      fn(root, flip, got) {
+        for label in [true, false] {
+          root.box(fn(r) {
+            r.row(true)
+            if base { r.lines_up_baseline(true) } else { r.lines_up_first_line(true) }
+            got.push(<Text in={r} text="Title" size={18.0} line={25.2} />)
+            if label {
+              got.push(<Text in={r} text="Detail" size={12.0} line={16.8} />)
+            } else {
+              got.push(r.box(fn(v) { v.width(28.0).height(fn() { Some(if flip.get() { 34.0 } else { 28.0 }) }) }))
+            }
+          })
+        }
+      },
+    )
+  }
+}
+
+///|
+test "jsx first_line: a column preserves its horizontal alignment" {
+  jp_same(
+    "Box column",
+    fn(root, flip, got) {
+      <Box in={root} width=>{ .Pt(if flip.get() { 240.0 } else { 180.0 }) } align={view::Along::End}>
+        <Box width={28.0} height={28.0} ref_view={fn(v) { got.push(v) }} />
+      </Box>
+    },
+    fn(root, flip, got) {
+      root.box(fn(r) {
+        r.width(fn() { Some(if flip.get() { 240.0 } else { 180.0 }) }).lines_up(Some(view::Along::End))
+        got.push(r.box(fn(v) { v.fixed(28.0, 28.0) }))
+      })
+    },
+  )
+}
+
+///|
+test "jsx first_line: explicit block, first line and baseline share the builder's binding" {
+  let t = Tester::tree(fn(root) {
+    <Row in={root} align={.BlockMiddle(2)}>
+      <Text text="Title\nDetail" wrap={true} />
+      <Box center width={40.0} height={28.0} on_press={fn() { () }}><Text text="Edit" /></Box>
+    </Row>
+    <Box in={root} row align={.FirstLine}>
+      <Text text="Title\nDetail" wrap={true} />
+      <Box center width={40.0} height={28.0} on_press={fn() { () }}><Text text="Save" /></Box>
+    </Box>
+    <Row in={root} align={.Baseline}>
+      <Text text="Title" size={18.0} />
+      <Text text="Detail" size={12.0} />
+    </Row>
+  })
+  let faults = t.first_line_faults()
+  jp_check(faults.is_empty(), faults.join("; "))
+  t.dispose()
+}

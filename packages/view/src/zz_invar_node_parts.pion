@@ -2585,6 +2585,8 @@ struct NodeLifeExtra {
   mut forward_said : Int
   mut fingers : Int
   mut fault_to : Option[(String) -> Unit]
+  // The checked text block shares the centre layout. None on all other rows.
+  mut block_lines : Option[Int]
   mut grid_put : Double
   mut near_rest : Double
   mut before_let_go : Option[() -> Unit]
@@ -2609,6 +2611,7 @@ fn NodeLifeExtra::new() -> NodeLifeExtra {
     forward_said: 0,
     fingers: 1,
     fault_to: Option::None,
+    block_lines: None,
     grid_put: 0.0,
     near_rest: 0.0,
     before_let_go: Option::None,
@@ -3233,6 +3236,7 @@ fn NodeLifeExtra::holds_defaults(self : NodeLifeExtra) -> Bool {
   self.forward_said == 0 &&
   self.fingers == 1 &&
   self.fault_to is Option::None &&
+  self.block_lines is Option::None &&
   self.grid_put == 0.0 &&
   self.near_rest == 0.0 &&
   self.before_let_go is Option::None &&
@@ -5266,6 +5270,7 @@ fn NodeLifeExtra::mend_from(self : NodeLifeExtra, d : NodeLifeExtra) -> Unit {
   self.forward_said = d.forward_said
   self.fingers = d.fingers
   self.fault_to = d.fault_to
+  self.block_lines = d.block_lines
   self.grid_put = d.grid_put
   self.near_rest = d.near_rest
   self.before_let_go = d.before_let_go
