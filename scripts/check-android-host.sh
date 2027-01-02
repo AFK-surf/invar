@@ -953,6 +953,8 @@ EOF
 package dev.invar;
 final class Folds {
     Folds(MainActivity a, MBView v) {}
+    static boolean wantsPortraitLock(MainActivity a) { return false; }
+    boolean hasVerticalFold() { return false; }
     void start() {}
     void stop() {}
     void laidOut() {}

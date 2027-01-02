@@ -19,6 +19,27 @@ public final class OrientationStateTest {
     }
 
     public static void main(String[] args) {
+        check(OrientationState.wantsPortraitLock(360, 1080, 2400, 3f, false), "phone or outer screen");
+        check(!OrientationState.wantsPortraitLock(360, 2208, 1840, 2.5f, false),
+                "unfolded display releases portrait despite a letterboxed configuration");
+        check(!OrientationState.wantsPortraitLock(360, 1080, 2400, 3f, true),
+                "vertical fold reported before maximum bounds change");
+        check(OrientationState.wantsPortraitLock(412, 1236, 2640, 3f, false),
+                "a horizontal fold on a narrow display keeps portrait");
+        check(OrientationState.wantsPortraitLock(720, 1080, 2400, 3f, false),
+                "back on outer screen before configuration catches up");
+        check(!OrientationState.wantsPortraitLock(400, 1200, 1920, 2f, false),
+                "tablet split window at exactly 600 dp");
+        check(OrientationState.wantsPortraitLock(600, 1920, 1199, 2f, false),
+                "short side just below 600 dp");
+        check(OrientationState.wantsPortraitLock(599, 0, 1920, 2f, false), "missing width falls back to 599 dp");
+        check(!OrientationState.wantsPortraitLock(600, 1080, -1, 3f, false), "invalid height uses configuration");
+        for (float d : new float[] {0f, -1f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY}) {
+            check(OrientationState.wantsPortraitLock(360, 1600, 2560, d, false), "phone fallback at density " + d);
+            check(!OrientationState.wantsPortraitLock(600, 1080, 2400, d, false), "tablet fallback at density " + d);
+        }
+        check(!OrientationState.wantsPortraitLock(360, 0, 0, Float.NaN, true), "vertical fold overrides missing metrics");
+
         // Default follows device upright rule.
         OrientationState s = new OrientationState();
         check(!s.sideways(), "default sideways false");
