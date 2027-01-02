@@ -6605,8 +6605,15 @@ static void g3d_c_rdel(int64_t d, int64_t r) {
   (void)d;
   if (r > 0) g3d_c_rts[r - 1] = nil;
 }
+static int g3d_c_refuse;
+static int64_t g3d_c_depth(int64_t d, int w, int h, int fmt, int df, int samples, int mips, char **e) {
+  (void)d, (void)w, (void)h, (void)fmt, (void)df, (void)samples, (void)mips, (void)e;
+  return g3d_c_rts_n < 256 ? ++g3d_c_rts_n : 0;
+}
 static int g3d_c_pass(int64_t d, int64_t rt, const void *p, int64_t l, void *cmd, char **e) {
   (void)d, (void)p, (void)l, (void)e;
+  if (g3d_c_refuse) return MB_GPU3D_E_OUT_OF_MEMORY;
+  if (!g3d_c_rts[rt - 1]) return 0;  // Depth-only stub.
   MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
   rp.colorAttachments[0].texture = g3d_c_rts[rt - 1];
   rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -6630,6 +6637,7 @@ static mb_gpu3d_host_api g3d_c_api = {
     .texture_destroy = g3d_t_tdel,
     .sampler_new = g3d_t_snew,
     .sampler_destroy = g3d_t_sdel,
+    .rt_new_ex = g3d_c_depth,
     .rt_wrap = g3d_c_rwrap,
     .rt_destroy = g3d_c_rdel,
     .pipeline_new = g3d_t_pnew,
@@ -6704,6 +6712,7 @@ static void g3d_c_show(int wid, const Scene *s) {
   mb_render_use(wid);
   mb_host_render_dirty(90, 30, 240, 200);
   CHECK(mb_render_present_receipt(s->d, s->n, 0.96, 0.96, 0.97, 0) == 1);
+  CHECK(!gpu3d_cb);
 }
 // The scene drawn whole with nothing kept: what a frame of it made now is to be.
 static uint8_t *g3d_c_cold(const Scene *s, id<MTLTexture> t) {
@@ -7060,6 +7069,7 @@ static void test_capture_refused(void) {
 
 // (every pass begun so far done on the GPU and its handler called: what those left for the main thread is still to come)
 static void lost_wait(void) {
+  gpu3d_batch_flush();
   for (double end = CACurrentMediaTime() + 5; atomic_load(&mb_test_gpu3d_fail) > 0 && CACurrentMediaTime() < end;)
     usleep(500);
   CHECK(atomic_load(&mb_test_gpu3d_fail) <= 0);
@@ -7068,9 +7078,159 @@ static void lost_wait(void) {
 
 // Every pass so far over, a loss of one told: the main thread runs till then, however long a busy machine takes.
 static void lost_told(void) {
+  gpu3d_batch_flush();
   for (double end = CACurrentMediaTime() + 10; atomic_load(&mb_test_gpu3d_on_way) > 0 && CACurrentMediaTime() < end;)
     rec_pump(0.005);
   CHECK(atomic_load(&mb_test_gpu3d_on_way) == 0);
+}
+
+static void test_gpu3d_batch_boundaries(void) {
+  int f0 = failed;
+  enum { LID = 4000222, N = 16 };
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api));
+
+  // Even a second trim with nothing left to release ends the batch.
+  mb_render_trim();
+  void (*ends[])(void) = {mb_render_skip_hidden, mb_render_trim, mb_render_trim_window};
+  for (size_t i = 0; i < sizeof ends / sizeof ends[0]; i++) {
+    CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+    id<MTLCommandBuffer> cb = gpu3d_cb;
+    ends[i]();
+    CHECK(cb && !gpu3d_cb && cb.status >= MTLCommandBufferStatusCommitted);
+  }
+
+  int w = 0, h = 0;
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+  CHECK(!mb_render_read_step(&w, &h) && !gpu3d_cb);
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+  CHECK(!mb_render_drawn_pixels(0, 0, 0, 0, NULL) && !gpu3d_cb);
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+  CHECK(!mb_render_snapshot_reference(NULL, 0) && !gpu3d_cb);
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+  CHECK(!mb_render_snap_win(-1, NULL) && !gpu3d_cb);
+  CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+  id<MTLTexture> saved = off_target;
+  off_target = nil;
+  CHECK(!mb_render_snapshot_drawn(NULL) && !gpu3d_cb);
+  off_target = saved;
+
+  // New handles can share a batch. Replacing any handle, including
+  // the second pipeline of a pair, must submit the preceding pass.
+  NSData *one = g3d_j_desc(), *two = g3d_j_frame(2);
+  int (^create[])(int) = {
+      ^int(int again) { return mb_host_gpu3d_buffer_create(1, 0, (uint8_t[4]){0}, 4); },
+      ^int(int again) { return mb_host_gpu3d_sampler_create(1, 0, 0, 0, 0, 0); },
+      ^int(int again) { return mb_host_gpu3d_pipeline_create(1, one.bytes, one.length); },
+      ^int(int again) { return mb_host_gpu3d_pipeline_start(2, one.bytes, one.length); },
+      ^int(int again) {
+        int32_t ids[] = {again ? 7 : 3, 4};
+        return mb_host_gpu3d_pipelines_create(ids, 2, two.bytes, two.length);
+      },
+      ^int(int again) {
+        int32_t ids[] = {again ? 8 : 5, 6};
+        return mb_host_gpu3d_pipelines_start(ids, 2, two.bytes, two.length);
+      },
+  };
+  for (size_t i = 0; i < sizeof create / sizeof create[0]; i++) {
+    CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0));
+    id<MTLCommandBuffer> cb = gpu3d_cb;
+    CHECK(create[i](0) && cb && cb == gpu3d_cb);
+    CHECK(create[i](1) && !gpu3d_cb && cb.status >= MTLCommandBufferStatusCommitted);
+  }
+
+  CHECK(g3d_c_draw(LID, N, N, MB_GPU3D_TARGET_MIPMAPS, 1, 0, 0));
+  id<MTLCommandBuffer> first = gpu3d_cb;
+  CHECK(g3d_c_draw(LID, N, N, MB_GPU3D_TARGET_MIPMAPS, 0, 1, 0));
+  CHECK(first && first.status >= MTLCommandBufferStatusCommitted);
+  CHECK(gpu3d_cb && gpu3d_cb != first && gpu3d_batch->count == 1);
+  mb_host_layer_destroy(LID);
+  CHECK(mb_host_gpu3d_set_api(NULL));
+  lost_told();
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_batch_boundaries ok\n");
+}
+
+static void test_gpu3d_batch(void) {
+  int f0 = failed;
+  enum { A = 4000220, B = A + 1, N = 16 };
+  uint8_t px[N * N * 4];
+  CHECK(mb_host_gpu3d_set_api(&g3d_c_api));
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  id<MTLCommandBuffer> first = gpu3d_cb;
+  for (int i = 1; i < GPU3D_BATCH_LIMIT; i++) {
+    CHECK(first && first == gpu3d_cb && first.status == MTLCommandBufferStatusNotEnqueued);
+    CHECK(g3d_c_draw(A, N, N, 0, 0, 0, 1));
+  }
+  CHECK(!gpu3d_cb && first.status >= MTLCommandBufferStatusCommitted);
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  first = gpu3d_cb;
+  g3d_c_refuse = 1;
+  CHECK(!g3d_c_draw(A, N, N, 0, 0, 1, 0));
+  g3d_c_refuse = 0;
+  CHECK(!gpu3d_cb && first.status >= MTLCommandBufferStatusCommitted);
+  CHECK(mb_host_layer_read_rgba(A, px, sizeof px) == sizeof px);
+  CHECK(px[0] == 255 && !px[1] && !px[2] && px[3] == 255);
+
+  CHECK(g3d_c_draw(A, N, N, 0, 0, 1, 0));
+  CHECK(mb_host_layer_read_rgba(A, px, sizeof px) == sizeof px);
+  CHECK(!gpu3d_cb && !px[0] && px[1] == 255 && !px[2]);
+  int w = 0, h = 0;
+  CHECK(g3d_c_draw(A, N, N, 0, 0, 0, 1));
+  uint8_t *raw = read_texture(layer_tex_of(A), &w, &h);
+  CHECK(!gpu3d_cb && raw && w == N && h == N && raw[0] == 255 && !raw[1] && !raw[2]);
+  free(raw);
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  Scene s = {.W = N, .H = N};
+  enc_image(&s, 0, 0, N, N, MB_LAYER_TEX + A);
+  raw = read_of(s.d, s.n, (double[]){0, 0, 0}, 1, N, N, 1, -1, &w, &h);
+  CHECK(!gpu3d_cb && raw && w == N && h == N && raw[(N * N / 2 + N / 2) * 4 + 2] > 0);
+  free(raw);
+  free(s.d);
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  mb_host_gpu3d_texture_destroy(1);
+  CHECK(!gpu3d_cb);
+  CHECK(g3d_c_draw(B, N, N, 0, 0, 0, 1));
+  present_drain();
+  CHECK(!gpu3d_cb);
+  lost_told();
+
+  // One command buffer, two layers, the first cleared twice. Each must
+  // be told once even though the first clear is already settled.
+  mb_test_outside_n = 0;
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  CHECK(g3d_c_draw(B, N, N, 0, 0, 1, 0));
+  CHECK(g3d_c_draw(A, N, N, 0, 0, 0, 1));
+  CHECK(gpu3d_batch && gpu3d_batch->count == 3);
+  atomic_store(&mb_test_gpu3d_fail, 1);
+  mb_render_frame_end(0);
+  CHECK(!gpu3d_cb);
+  lost_told();
+  CHECK(mb_test_outside_n == 2 && gpu3d_exec.rt_len == 0);
+  mb_test_outside_n = 0;
+
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  first = gpu3d_cb;
+  mb_host_gpu3d_set_timing(1);
+  CHECK(!gpu3d_cb && first.status >= MTLCommandBufferStatusCommitted);
+  gpu3d_last_gpu_ms = -1;
+  CHECK(g3d_c_draw(A, N, N, 0, 0, 1, 0));
+  CHECK(!gpu3d_cb && gpu3d_last_gpu_ms >= 0);
+  mb_host_gpu3d_set_timing(0);
+
+  CHECK(g3d_c_draw(A, N, N, 0, 1, 0, 0));
+  first = gpu3d_cb;
+  int32_t z[12] = {0, 0, 0, 0, 0, 1, 0, 0, 0, N, N, 0};
+  CHECK(mb_host_gpu3d_pass_run(A, N, N, MB_GPU3D_TARGET_DEPTH_ONLY | MB_GPU3D_TARGET_DEPTH,
+                               (const uint8_t *)z, sizeof z));
+  CHECK(first.status >= MTLCommandBufferStatusCommitted && !layer_tex_of(A));
+  mb_host_layer_destroy(A);
+  CHECK(!gpu3d_cb);
+  CHECK(g3d_c_draw(B, N, N, 0, 0, 1, 0));
+  mb_host_gpu3d_reset();
+  CHECK(!gpu3d_cb);
+  mb_host_layer_destroy(B);
+  CHECK(mb_host_gpu3d_set_api(NULL));
+  lost_told();
+  if (failed == f0) printf("apple_render_batch_test: gpu3d_batch ok\n");
 }
 
 // A pass the GPU fails after it was taken: its layer told as lost, once, on the main thread. Not for a pass that worked,
@@ -7178,7 +7338,9 @@ static void test_gpu3d_background(void) {
   g3d_c_over = 1;
   for (int i = 0; i < 4; i++) CHECK(g3d_c_draw(LID + i % 3, N, N, 0, 0, 1, 0) == 1);
   g3d_c_over = 0;
+  CHECK(gpu3d_batch && gpu3d_batch->count == 4);
   mb_render_background();
+  CHECK(!gpu3d_cb);
   lost_wait();
   lost_told();
   int away = mb_test_outside_n;
@@ -7300,7 +7462,7 @@ int main(int argc, char **argv) {
     inflight_wait_drain_ms = 10000;
     inflight_wait_atlas_ms = 10000;
     count_encoders();
-    // Part 1 (17 of 57): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
+    // Part 1 (17 of 58): timing, backoff, multi-window queue, adaptive settle, and lookahead checks.
     if (part == 0 || part == 1) {
       test_lookahead(); ran++;
       test_settle_not_dropped(layer); ran++;
@@ -7324,7 +7486,7 @@ int main(int argc, char **argv) {
       test_low_power_effective_max_hz(layer); ran++;
       test_present_window_causes(); ran++;
     }
-    // Part 2 (31 of 57): functional, pixel parity, clipping, text, glass, and backdrop checks.
+    // Part 2 (31 of 58): functional, pixel parity, clipping, text, glass, and backdrop checks.
     if (part == 0 || part == 2) {
       test_blur_into(); ran++;
       test_backdrop_back(); ran++;
@@ -7358,7 +7520,7 @@ int main(int argc, char **argv) {
       test_fused_scan(); ran++;
       test_inst_buf_zero_copy(layer); ran++;
     }
-    // Part 3 (9 of 57): GPU3D and capture-refused checks (balanced with part 2 on GPU_JOBS=2).
+    // Part 3 (10 of 58): GPU3D and capture-refused checks (balanced with part 2 on GPU_JOBS=2).
     if (part == 0 || part == 3) {
       test_gpu3d_set_api_and_slot_invalidation(); ran++;
       test_gpu3d_pipelines_aside(layer); ran++;
@@ -7373,6 +7535,8 @@ int main(int argc, char **argv) {
       test_capture_refused(); ran++;
       test_gpu3d_background(); ran++;
       test_gpu3d_pass_lost(); ran++;
+      test_gpu3d_batch(); ran++;
+      test_gpu3d_batch_boundaries(); ran++;
     }
   }
   if (failed) {
@@ -7380,9 +7544,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (part == 0) {
-    printf("apple_render_batch_test: OK (%d of 57)\n", ran);
+    printf("apple_render_batch_test: OK (%d of 59)\n", ran);
   } else {
-    printf("apple_render_batch_test: OK (%d of 57, part %d)\n", ran, part);
+    printf("apple_render_batch_test: OK (%d of 59, part %d)\n", ran, part);
   }
   return 0;
 }

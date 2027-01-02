@@ -127,6 +127,8 @@ static mb_gpu3d_exec gpu3d_exec;
 // By the layer's id. Emptied as every 3D resource is let go of (mb_host_gpu3d_reset, another API): a pass before is
 // nothing to the app.
 static NSMutableDictionary<NSNumber *, MBPassLayer *> *pass_layers;
+static void gpu3d_batch_flush(void);
+static dispatch_semaphore_t gpu3d_slots;
 static int gpu3d_timing_on;
 static double gpu3d_last_cpu_ms;
 static double gpu3d_last_gpu_ms;
@@ -329,6 +331,7 @@ double mb_render_held_till(int wid) {
 static dispatch_queue_t present_q;
 // Everything handed to present_q drawn, its state the caller's (the main thread's) till it hands more.
 static void present_drain(void) {
+  gpu3d_batch_flush();
   if (present_q) dispatch_sync(present_q, ^{
                  });
 }
@@ -771,12 +774,14 @@ __attribute__((constructor)) static void prepare(void) {
   dispatch_source_set_timer(ps_settle_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
   dispatch_resume(ps_settle_timer);
   inflight = dispatch_semaphore_create(3);
+  gpu3d_slots = dispatch_semaphore_create(4);
   prepared = dispatch_group_create();
   kinds_made = dispatch_group_create();
   dispatch_group_async(prepared, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ prepare_gpu(); });
 }
 
 void mb_render_init(CAMetalLayer *layer) {
+  gpu3d_batch_flush();
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   mlayer = layer;
   atomic_store_explicit(&win_layer_id[rw - render_wins], (uintptr_t)(__bridge void *)layer, memory_order_release);
@@ -1471,6 +1476,7 @@ static int frames_texs_swap(id<MTLTexture> tex, id<MTLTexture> to) {
 // frames are drawn first (present_drain).
 static void layer_keep_for_frames(id<MTLTexture> tex) {
   if (!tex || !frames_texs_swap(tex, nil)) return;
+  gpu3d_batch_flush();
   os_unfair_lock_lock(&frame_texs_mu);
   // (looked at again: a frame encoded meanwhile is drawn from the texture itself)
   int needs = frames_texs_swap(tex, nil);
@@ -1944,6 +1950,7 @@ static void trim_gpu_buffers(void) {
 // frame of a window given the slot next is drawn there, and a frame drawn on the main thread drains the queue first.
 // The reset of `*w` is made under present_mu, as glass_free on the queue resets every window's glass state.
 void mb_render_forget(int wid) {
+  gpu3d_batch_flush();
   if (wid <= 0 || wid >= MB_WINS) return;
   int trace = frame_trace_on();
   double t0 = trace ? CACurrentMediaTime() : 0;
@@ -2070,6 +2077,7 @@ static void atlas_give_back(void) {
 }
 
 void mb_render_trim(void) {
+  gpu3d_batch_flush();
   // (the window's last frame, kept for snapshots and to compare the next with: the main thread's alone, each frame on
   // the queue drawn from a copy of its own; the next frame after is drawn whole, as the canvas is gone)
   // (its buffer given back to the pool where no frame holds it, emptied below with the rest)
@@ -2121,6 +2129,7 @@ void mb_render_trim(void) {
 // is: freeing it here (glass_free resets every window's adaptive state) would cut short the glass easing in a
 // window still shown. All windows hidden, mb_render_trim gives back the shared part too.
 void mb_render_trim_window(void) {
+  gpu3d_batch_flush();
   if (!mlayer || CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(1, 1))) return;
   present_drain();
   inflight_drain_bounded(3, inflight_wait_drain_ms);
@@ -2238,6 +2247,7 @@ int mb_render_try_trim_window(void) {
 // GPU contention, and release offscreen glass/canvas/ring/readback buffers while preserving drawableSize so SpringBoard
 // keeps the last valid full-size App Switcher snapshot.
 void mb_render_background(void) {
+  gpu3d_batch_flush();
   if (atomic_exchange(&render_bg, 1)) return;
   mb_gpu3d_exec_jobs_hold(&gpu3d_exec);
   // (what comes after the app is back is a continuity of its own: nothing chained across, present_settle.h; what the
@@ -3134,6 +3144,7 @@ static void present_job(MBRenderWin *w) {
 }
 
 void mb_render_skip_hidden(void) {
+  gpu3d_batch_flush();
   if (rw) {
     ps_next_clear(rw);
     shown_ok = 0;
@@ -3154,6 +3165,7 @@ int mb_render_present_receipt(const float *inst, int32_t count, double r, double
 
 int mb_render_present_frame(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt,
                             int spin_changed) {
+  gpu3d_batch_flush();
   if (atomic_load(&render_bg)) {
     mb_render_skip_hidden();
     return 0;
@@ -3414,6 +3426,7 @@ static int settle_join_pending(MBRenderWin *w, const MBDirty *sd) {
 }
 
 int mb_render_adaptive_step(int wid) {
+  gpu3d_batch_flush();
   @autoreleasepool {
     if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
     MBRenderWin *w = &render_wins[wid];
@@ -3588,8 +3601,8 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
 static uint8_t *read_texture(id<MTLTexture> src, int *pw, int *ph) {
   if (pw) *pw = 0;
   if (ph) *ph = 0;
-  if (!src) return NULL;
   present_drain();
+  if (!src) return NULL;
   int w = (int)src.width, h = (int)src.height;
   uint8_t *px = malloc((size_t)w * h * 4);
   if (!px) {
@@ -3689,6 +3702,7 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
 }
 
 uint8_t *mb_render_read_step(int *pw, int *ph) {
+  gpu3d_batch_flush();
   @autoreleasepool {
     if (!last_inst) return NULL;
     return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 1, pw, ph);
@@ -3699,6 +3713,7 @@ uint8_t *mb_render_read_step(int *pw, int *ph) {
 // into `out` as RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels): 1 when read, 0 where the
 // rectangle is not all in the frame or none was presented.
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
+  gpu3d_batch_flush();
   if (!dev || !last_inst || w <= 0 || h <= 0 || x < 0 || y < 0) return 0;
   if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
   @autoreleasepool {
@@ -4003,6 +4018,7 @@ int mb_png_write_bgra_imageio(const uint8_t *px, int w, int h, const char *path)
 // The last frame drawn again as mb_render_snapshot (`transparent`: mb_render_snapshot_transparent) draws it and
 // written by ImageIO (mb_png_write_bgra_imageio): the reference a test holds a snapshot's PNG to. 1, or 0.
 int mb_render_snapshot_reference(const char *path, int transparent) {
+  gpu3d_batch_flush();
   if (!dev || !last_inst) return 0;
   @autoreleasepool {
     int w, h;
@@ -4041,6 +4057,7 @@ int mb_render_snapshot_transparent(const char *path) {
 // Window `wid`'s last frame as mb_render_snapshot writes it, whichever window is being drawn now (win_render.cpp's
 // mb_render_snap_win): a picture of a window beside the one whose frame asks for it.
 int mb_render_snap_win(int wid, const char *path) {
+  gpu3d_batch_flush();
   if (wid < 0 || wid >= MB_WINS || !path) return 0;
   MBRenderWin *back = rw;
   rw = &render_wins[wid];
@@ -4056,6 +4073,7 @@ static int off_gamut_p3;
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that
 // differ made of it, an offscreen render's INVAR_DL_FROM), as a PNG.
 int mb_render_snapshot_drawn(const char *path) {
+  gpu3d_batch_flush();
   if (!off_target) return 0;
   int w, h;
   uint8_t *px = read_texture(off_target, &w, &h);
@@ -4226,6 +4244,7 @@ void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows
 
 // The tick ended, even if it returned before handing a frame over.
 void mb_render_frame_end(int wid) {
+  gpu3d_batch_flush();
   if (wid >= 0 && wid < MB_WINS) ps_next_clear(&render_wins[wid]);
 }
 
@@ -4300,6 +4319,7 @@ static int layer_put(int32_t layer, id<MTLTexture> tex) {
 // Keep the capture pool independent of the displayed texture. The submitter
 // retains the pixel buffer until this blit completes on the renderer's queue.
 BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h, BOOL mips, void (^done)(BOOL)) {
+  gpu3d_batch_flush();
   if (!surface || layer <= 0 || w <= 0 || h <= 0 || !done || !prepared ||
       dispatch_group_wait(prepared, DISPATCH_TIME_NOW) || !dev || !queue) return NO;
   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -4678,6 +4698,7 @@ int32_t mb_host_layer_upload_rgba(int32_t layer_id, int32_t phys_w, int32_t phys
 }
 
 void mb_host_layer_destroy(int32_t layer_id) {
+  gpu3d_batch_flush();
   if (layer_id <= 0) return;
   if (layer_destroy_hook) layer_destroy_hook(layer_id);
   [pass_layers removeObjectForKey:@(layer_id)];
@@ -4695,10 +4716,11 @@ void mb_host_layer_destroy(int32_t layer_id) {
 int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len) {
   if (layer_id <= 0 || !out || max_len <= 0) return 0;
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
-  if (!dev || !queue || !layer_texs.n) return 0;
+  if (!dev || !queue) return 0;
   int32_t written = 0;
   @autoreleasepool {
     present_drain();
+    if (!layer_texs.n) return 0;
     id<MTLTexture> src = layer_tex_of(layer_id);
     if (!src) return 0;
     int w = (int)src.width;
@@ -5203,6 +5225,7 @@ static MTLPixelFormat apple_gpu3d_mtl_fmt(int32_t fmt) {
 
 int32_t mb_host_gpu3d_texture_create(int32_t tex_id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
                                      const uint8_t *data, int64_t len) {
+  gpu3d_batch_flush();
   if (!apple_gpu3d_ensure_ready()) return 0;
   if (!mb_gpu3d_validate_texture_args(&gpu3d_exec, tex_id, w, h, fmt, mipmaps, data, len)) return 0;
   int levels = mipmaps ? mb_gpu3d_mip_count(w, h) : 1;
@@ -5269,21 +5292,25 @@ int32_t mb_host_gpu3d_texture_create(int32_t tex_id, int32_t w, int32_t h, int32
 }
 
 void mb_host_gpu3d_texture_destroy(int32_t tex_id) {
+  gpu3d_batch_flush();
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_texture_destroy(&gpu3d_exec, tex_id);
 }
 
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  if (mb_gpu3d_map_get(&gpu3d_exec.buffers, id) > 0) gpu3d_batch_flush();
   return mb_gpu3d_exec_buffer_create(&gpu3d_exec, id, usage, data, len);
 }
 
 int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len) {
+  gpu3d_batch_flush();
   if (!apple_gpu3d_ensure_ready()) return 0;
   return mb_gpu3d_exec_buffer_update(&gpu3d_exec, id, offset, data, len);
 }
 
 void mb_host_gpu3d_buffer_destroy(int32_t id) {
+  gpu3d_batch_flush();
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_buffer_destroy(&gpu3d_exec, id);
 }
@@ -5291,39 +5318,56 @@ void mb_host_gpu3d_buffer_destroy(int32_t id) {
 int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
                                      int32_t cmp_f) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  if (mb_gpu3d_map_get(&gpu3d_exec.samplers, id) > 0) gpu3d_batch_flush();
   return mb_gpu3d_exec_sampler_create(&gpu3d_exec, id, wrap_s, wrap_t, mag_f, min_f, cmp_f);
 }
 
 void mb_host_gpu3d_sampler_destroy(int32_t id) {
+  gpu3d_batch_flush();
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_sampler_destroy(&gpu3d_exec, id);
 }
 
+static void gpu3d_flush_replaced_pipelines(const int32_t *ids, int32_t count) {
+  if (!ids || count > MB_GPU3D_MAX_BATCH_PIPELINES) return;
+  for (int32_t i = 0; i < count; i++) {
+    if (mb_gpu3d_map_get(&gpu3d_exec.pipelines, ids[i]) > 0) {
+      gpu3d_batch_flush();
+      return;
+    }
+  }
+}
+
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  gpu3d_flush_replaced_pipelines(&id, 1);
   return mb_gpu3d_exec_pipeline_create(&gpu3d_exec, id, desc, len);
 }
 
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                        int64_t frame_len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  gpu3d_flush_replaced_pipelines(ids, count);
   return mb_gpu3d_exec_pipelines_create_batch(&gpu3d_exec, ids, count, descs_frame, frame_len);
 }
 
 int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  gpu3d_flush_replaced_pipelines(&id, 1);
   return mb_gpu3d_exec_pipeline_start(&gpu3d_exec, id, desc, len);
 }
 
 int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                       int64_t frame_len) {
   if (!apple_gpu3d_ensure_ready()) return 0;
+  gpu3d_flush_replaced_pipelines(ids, count);
   return mb_gpu3d_exec_pipelines_start(&gpu3d_exec, ids, count, descs_frame, frame_len);
 }
 
 int32_t mb_host_gpu3d_pipeline_status(int32_t id) { return mb_gpu3d_exec_pipeline_status(&gpu3d_exec, id); }
 
 void mb_host_gpu3d_pipeline_destroy(int32_t id) {
+  gpu3d_batch_flush();
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_pipeline_destroy(&gpu3d_exec, id);
 }
@@ -5354,6 +5398,7 @@ __attribute__((weak)) int mb_host_quitting(void) {
 // again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew. What the target's own
 // depth and samples hold is let go of with it.
 static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
+  gpu3d_batch_flush();
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   l->settled = l->passes;
   l->owed = atomic_load(&render_bg);
@@ -5380,6 +5425,66 @@ static void gpu3d_tell_owed(void) {
 
 // of the last pass (MB_GPU3D_ERR_*)
 static int32_t gpu3d_last_err;
+
+// Only the main thread builds or submits a batch. Flush before handing a
+// frame to present_q, never from that queue: it can be drawing an older frame
+// while the main thread is encoding the next one. Keep the buffer out of the
+// completion record so its handler cannot retain it.
+// On iOS keep at most 64 passes in flight across four buffers. On macOS
+// longer batches amortize submission without exceeding the same buffer cap.
+enum { GPU3D_BATCH_LIMIT = TARGET_OS_IOS ? 16 : 64 };
+@interface MBPassBatch : NSObject {
+ @public
+  int count;
+  int32_t ids[GPU3D_BATCH_LIMIT];
+  MBPassLayer *layers[GPU3D_BATCH_LIMIT];
+  uint64_t serials[GPU3D_BATCH_LIMIT];
+}
+@end
+@implementation MBPassBatch
+@end
+static MBPassBatch *gpu3d_batch;
+static id<MTLCommandBuffer> gpu3d_cb;
+
+static void gpu3d_batch_flush(void) {
+  if (!gpu3d_cb) return;
+  id<MTLCommandBuffer> cb = gpu3d_cb;
+  MBPassBatch *b = gpu3d_batch;
+  gpu3d_cb = nil;
+  gpu3d_batch = nil;
+  if (!b->count) {
+    dispatch_semaphore_signal(gpu3d_slots);
+    return;
+  }
+#ifdef MB_RENDER_TEST_HOOKS
+  atomic_fetch_add(&mb_test_gpu3d_on_way, b->count);
+#endif
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    dispatch_semaphore_signal(gpu3d_slots);
+    int failed = done.status != MTLCommandBufferStatusCompleted;
+#ifdef MB_RENDER_TEST_HOOKS
+    int left = atomic_load(&mb_test_gpu3d_fail);
+    while (left > 0) {
+      int next = left > b->count ? left - b->count : 0;
+      if (atomic_compare_exchange_weak(&mb_test_gpu3d_fail, &left, next)) {
+        failed = 1;
+        break;
+      }
+    }
+    if (!failed) atomic_fetch_sub(&mb_test_gpu3d_on_way, b->count);
+#endif
+    if (!failed) return;
+    NSLog(@"invar gpu3d: batch of %d passes failed on the GPU: %@", b->count, done.error);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      // A clear in the same batch may have settled an earlier pass.
+      for (int i = 0; i < b->count; i++) gpu3d_pass_lost(b->ids[i], b->layers[i], b->serials[i]);
+#ifdef MB_RENDER_TEST_HOOKS
+      atomic_fetch_sub(&mb_test_gpu3d_on_way, b->count);
+#endif
+    });
+  }];
+  [cb commit];
+}
 
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
@@ -5418,6 +5523,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       dst = layer_tex_of(target_layer_id);
       if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
           (dst.mipmapLevelCount > 1) != mips) {
+        gpu3d_batch_flush();
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
                                                                                       width:(NSUInteger)phys_w
                                                                                      height:(NSUInteger)phys_h
@@ -5430,9 +5536,39 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       }
     }
 
-    id<MTLCommandBuffer> cb = [queue commandBuffer];
-    if (!cb) return 0;
+    // Preserve pending frames before adding this write. A copy (or a drain
+    // on allocation failure) must never commit the write it protects.
+    if (depth_only) {
+      if (layer_tex_of(target_layer_id)) present_drain();
+      if (!mb_gpu3d_exec_rt_depth_ready(&gpu3d_exec, target_layer_id, phys_w, phys_h, depth_fmt))
+        gpu3d_batch_flush();
+    } else if (!allocated_new) {
+      layer_keep_for_frames(dst);
+      // A different depth or sample count replaces the wrapped target.
+      mb_gpu3d_host_texture target;
+      if (gpu3d_cb &&
+          (!apple_gpu3d_fill_host_tex(dst, &target) ||
+           !mb_gpu3d_exec_rt_wrapped(&gpu3d_exec, target_layer_id, &target, depth_fmt, samples)))
+        gpu3d_batch_flush();
+    }
 
+    // A failed mip blit must not commit its render along with earlier passes.
+    if (mips && gpu3d_cb && gpu3d_batch->count > 0) gpu3d_batch_flush();
+    if (!gpu3d_cb) {
+      // A command queue limits buffers, not passes. Bound the resources
+      // retained by submitted buffers even if encoding outruns the GPU.
+      if (dispatch_semaphore_wait(gpu3d_slots, dispatch_time(DISPATCH_TIME_NOW, inflight_wait_frame_ms * NSEC_PER_MSEC))) {
+        gpu3d_last_err = MB_GPU3D_ERR_FULL;
+        return 0;
+      }
+      gpu3d_cb = [queue commandBuffer];
+      if (!gpu3d_cb) {
+        dispatch_semaphore_signal(gpu3d_slots);
+        return 0;
+      }
+      gpu3d_batch = [MBPassBatch new];
+    }
+    id<MTLCommandBuffer> cb = gpu3d_cb;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     if (depth_only) {
       mb_gpu3d_host_texture target_htex;
@@ -5451,13 +5587,13 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     }
     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
     if (!ok) {
+      gpu3d_batch_flush();  // Earlier passes have already returned success.
       mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
       return 0;
     }
 
     if (depth_only) {
       if (layer_tex_of(target_layer_id)) {
-        present_drain();
         tex_set(&layer_texs, target_layer_id, nil);
         slots_invalidate_layer(target_layer_id);
       }
@@ -5466,11 +5602,11 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       if (allocated_new) {
         layer_table_used = 1;
         if (!tex_set(&layer_texs, target_layer_id, dst)) {
+          gpu3d_batch_flush();
           mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
           return 0;
         }
       }
-      if (!allocated_new) layer_keep_for_frames(dst);
       dst.label = nil;
       // (its first word: whether it clears the picture first; the pass was read whole above. Its depth it always clears: one
       // that does not is refused there)
@@ -5481,26 +5617,11 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     if (!pass_layers) pass_layers = [NSMutableDictionary new];
     MBPassLayer *l = pass_layers[@(target_layer_id)];
     if (!l) pass_layers[@(target_layer_id)] = l = [MBPassLayer new];
-    uint64_t n = ++l->passes;
-#ifdef MB_RENDER_TEST_HOOKS
-    atomic_fetch_add(&mb_test_gpu3d_on_way, 1);
-#endif
-    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-      int failed = done.status != MTLCommandBufferStatusCompleted;
-#ifdef MB_RENDER_TEST_HOOKS
-      if (!failed && atomic_load(&mb_test_gpu3d_fail) > 0) failed = atomic_fetch_sub(&mb_test_gpu3d_fail, 1) > 0;
-      if (!failed) atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
-#endif
-      if (!failed) return;
-      NSLog(@"invar gpu3d: pass into layer %d failed on the GPU: %@", target_layer_id, done.error);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        gpu3d_pass_lost(target_layer_id, l, n);
-#ifdef MB_RENDER_TEST_HOOKS
-        atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
-#endif
-      });
-    }];
-    [cb commit];
+    int i = gpu3d_batch->count++;
+    gpu3d_batch->ids[i] = target_layer_id;
+    gpu3d_batch->layers[i] = l;
+    gpu3d_batch->serials[i] = ++l->passes;
+    if (gpu3d_timing_on || gpu3d_batch->count == GPU3D_BATCH_LIMIT) gpu3d_batch_flush();
     gpu3d_last_cpu_ms = (t1 - t0) * 1000.0;
     if (gpu3d_timing_on) {
       [cb waitUntilCompleted];
@@ -5542,6 +5663,7 @@ void mb_host_gpu3d_live_counts(int32_t *out5) {
 }
 
 void mb_host_gpu3d_set_timing(int32_t on) {
+  gpu3d_batch_flush();
   gpu3d_timing_on = on ? 1 : 0;
 }
 
