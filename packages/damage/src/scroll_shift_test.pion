@@ -1805,3 +1805,68 @@ test "scroll_shift: shift_delta_fits exact IEEE-754 interval admits snapped step
     }
   }
 }
+
+test "underlay_trimmable allows unrotated non-backdrop kind 11 only" {
+  let d = Damage::new()
+  let mk = fn(rot : Double, slot23 : Double) -> FixedArray[Float] {
+    let a = FixedArray::make(64, Float::from_int(0))
+    a[0] = 10.0
+    a[1] = 20.0
+    a[2] = 100.0
+    a[3] = 40.0
+    a[5] = 11.0
+    a[11] = 1.0
+    a[18] = 400.0
+    a[19] = 600.0
+    a[23] = slot23.to_float()
+    a[32] = rot.to_float()
+    a
+  }
+  let nan = 0.0 / 0.0
+  for old in [false, true] {
+    debug_assert(d.underlay_trimmable(mk(0.0, 0.0), 0, old), "unrotated slot23=0 allowed")
+    debug_assert(d.underlay_trimmable(mk(0.0, 1.0), 0, old), "unrotated slot23>0 allowed")
+    debug_assert(!d.underlay_trimmable(mk(0.5, 0.0), 0, old), "rotated kind 11 rejected")
+    debug_assert(!d.underlay_trimmable(mk(0.0, -1.0), 0, old), "backdrop-reading kind 11 rejected")
+    debug_assert(!d.underlay_trimmable(mk(0.0, nan), 0, old), "NaN slot23 kind 11 rejected")
+    debug_assert(!d.underlay_trimmable(mk(nan, 0.0), 0, old), "NaN rot kind 11 rejected")
+  }
+}
+
+test "scroll_shift: bounds=true column shifts over unrotated non-backdrop kind 11 underlay" {
+  let tile_y0 = 560.0
+  let build = fn(off : Double) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    // Solid opaque ground.
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    let _ = f.put(0, 0.0, 0.0, sp_w, cd_view_y0, 0.7, (0.0, 0.0, sp_w, cd_view_y0))
+    // Unrotated non-backdrop kind 11 vector tile touching the bottom edge of the column.
+    let tile = f.put(11, 0.0, tile_y0, sp_w, 30.0, 0.4, (0.0, 0.0, sp_w, sp_h))
+    f.set(tile, 23, 0.0)
+    f.set(tile, 32, 0.0)
+    // Cards each clipped to their own moving band (forces bounds=true union clip).
+    for i in 0..<14 {
+      let y = 88.0 + i.to_double() * 56.0 + off
+      let c = (16.0, dmax(y, cd_view_y0), 336.0, dmin(y + 52.0, cd_view_y1))
+      if c.3 <= c.1 {
+        continue
+      }
+      let t = i.to_double() * 0.01
+      let _ = f.put(0, 16.0, y, 320.0, 52.0, 0.5 + t, c)
+      let _ = f.put(1, 28.0, y + 12.0, 10.0, 14.0, 0.1 + t, c)
+      let _ = f.put(1, 44.0, y + 12.0, 10.0, 14.0, 0.2 + t, c)
+    }
+    f.done()
+  }
+  let d = Damage::new()
+  let a = build(-32.0)
+  let b = build(-78.0)
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  guard d.shift() is Some(s) else {
+    panic("expected trimmed ScrollShift over kind 11 underlay, got whole_reason=\{d.whole_reason()} whole_diff_reason=\{d.whole_diff_reason()}")
+  }
+  debug_assert(s.dx_px == 0 && s.dy_px == -92, "expected (0, -92), got (\{s.dx_px}, \{s.dy_px})")
+  debug_assert(s.clip_y >= cd_view_y0 && s.clip_y + s.clip_h <= tile_y0, "shift clip trimmed clear of kind 11 underlay: bottom=\{s.clip_y + s.clip_h}")
+  debug_assert(!sp_whole(parts), "expected partial redraw")
+}
