@@ -240,3 +240,109 @@ test "units moved: moved_as_one_with checks 25% quorum by instance weight" {
   let res2 = d.moved_as_one(a2, sp_units(a2, 0), b2, sp_units(b2, 0), 2.0, true, false)
   debug_assert(res2 is None, "weighted quorum rejects 4 light headers: got \{res2 is Some(_)}")
 }
+
+test "move tally: more than 31 noise deltas do not drop dominant shift" {
+  let t = MoveTally::new()
+  t.begin()
+  debug_assert(t.x[0] == 0 && t.y[0] == 0 && t.votes[0] == 0, "slot 0 is (0, 0)")
+  debug_assert(t.say(0, 0, 10) == 0, "zero delta hits slot 0")
+  debug_assert(t.say(px_apart, 0, 5) == -1, "px_apart x rejected")
+  debug_assert(t.say(0, px_apart, 5) == -1, "px_apart y rejected")
+  let slots : Array[Int] = []
+  for i in 0..<40 {
+    let dx = if i % 2 == 0 { i + 1 } else { -(i + 1) }
+    let dy = if i % 3 == 0 { -(i + 10) } else { i + 10 }
+    let s = t.say(dx, dy, 1)
+    debug_assert(s == i + 1, "noise slot \{i}: got \{s}")
+    slots.push(s)
+  }
+  debug_assert(t.x.length() == 41, "expected 41 slots, got \{t.x.length()}")
+  debug_assert(t.ht_keys.length() >= 128, "expected hash table growth to >=128, got \{t.ht_keys.length()}")
+  for i in 0..<40 {
+    let dx = if i % 2 == 0 { i + 1 } else { -(i + 1) }
+    let dy = if i % 3 == 0 { -(i + 10) } else { i + 10 }
+    debug_assert(t.say(dx, dy, 1) == slots[i], "repeat noise slot \{i}")
+  }
+  debug_assert(t.say(0, 0, 2) == 0, "repeat zero delta hits slot 0")
+  let win = t.say(0, 48, 400)
+  debug_assert(win == 41, "real shift slot expected 41, got \{win}")
+  let best = t.most()
+  debug_assert(best == win && t.x[best] == 0 && t.y[best] == 48, "most() expected (0, 48) at \{win}, got \{best}")
+  debug_assert(t.all == 502, "total weight expected 502, got \{t.all}")
+
+  // Reuses table storage across begin() calls and isolates prior entries.
+  let keys_ref = t.ht_keys
+  t.begin()
+  debug_assert(physical_equal(keys_ref, t.ht_keys), "hash table buffer reused across begin()")
+  let s1 = t.say(10, 0, 100)
+  let s2 = t.say(20, 0, 100)
+  debug_assert(s1 == 1 && s2 == 2 && t.most() == 1, "tie breaks to first-seen slot")
+
+  // Generation stamp wrap clears stale ht_gen entries and resets ht_stamp to 1.
+  t.ht_stamp = move_tally_stamp_max
+  t.begin()
+  debug_assert(t.ht_stamp == 1, "stamp wrap resets ht_stamp to 1, got \{t.ht_stamp}")
+  debug_assert(t.say(10, 0, 5) == 1 && t.votes[1] == 5, "stale entry isolated after stamp wrap")
+  debug_assert(t.say(0, 48, 7) == 2 && t.votes[2] == 7, "new entry inserted after stamp wrap")
+
+  // Under-25% quorum falls back to slot 0.
+  t.begin()
+  let _ = t.say(px_apart, 0, 301)
+  let _ = t.say(0, 48, 100)
+  debug_assert(t.most() == 0, "under-25% quorum returns 0")
+}
+
+test "units moved: 35 noise pairs before scrolling rows still emit shift" {
+  let d = Damage::new()
+  // Build 10 row groups, each containing 45 instances (total weight 450).
+  for r in 0..<10 {
+    let g = SpFrame::new()
+    let gclip = (-10000.0, -10000.0, 10000.0, 10000.0)
+    let _ = g.put(0, 8.0, 0.0, 344.0, 44.0, 0.3 + r.to_double() * 0.01, gclip)
+    for k in 1..<45 {
+      let _ = g.put(0, 10.0 + (k % 20).to_double() * 12.0, 4.0 + (k / 20).to_double() * 10.0, 4.0, 4.0, 0.5, gclip)
+    }
+    d.group_set(200 + r, g.done(), 45, moves=FixedArray::make(45, 0))
+  }
+  let build = fn(scrolled : Bool) -> FixedArray[Float] {
+    let f = SpFrame::new()
+    let win = (0.0, 0.0, sp_w, sp_h)
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, win)
+    // 35 distinct noise glyphs appearing BEFORE the real scrolling rows.
+    for i in 0..<35 {
+      let bx = 10.0 + (i % 7).to_double() * 44.0
+      let by = 10.0 + (i / 7).to_double() * 16.0
+      let dx = if scrolled { (i + 1).to_double() } else { 0.0 }
+      let dy = if scrolled { ((i % 5) + 1).to_double() } else { 0.0 }
+      let k = f.put(1, bx + dx, by + dy, 6.0, 6.0, 0.1 + i.to_double() * 0.01, win)
+      f.set(k, 9, (i + 1).to_double() / 64.0)
+    }
+    // 10 real scrolling row headers moving by (0, +48) px, each reserving its 45-instance span.
+    let shift_y = if scrolled { 48.0 } else { 0.0 }
+    for r in 0..<10 {
+      let h = f.put(13, 0.0, 100.0 + r.to_double() * 44.0 + shift_y, 0.0, 0.0, 0.0, win)
+      f.set(h, 8, 0.0)
+      f.set(h, 11, 0.0)
+      f.set(h, 12, (200 + r).to_double())
+      f.set(h, 14, 45.0)
+      for _ in 1..<45 {
+        let _ = f.put(0, 0.0, 0.0, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+      }
+    }
+    // Extra recycled glyph in the scrolled frame so unit counts differ (forces moved_most path).
+    if scrolled {
+      let k = f.put(1, 300.0, 610.0, 8.0, 8.0, 0.77, win)
+      f.set(k, 9, 0.91)
+    }
+    f.done()
+  }
+  let a = build(false)
+  let b = build(true)
+  let _ = sp_next(d, a, 1.0)
+  let parts = sp_next(d, b, 1.0)
+  guard d.shift() is Some(sh) else {
+    panic("expected shift (0, 48), got whole_reason=\{d.whole_reason()} whole_diff_reason=\{d.whole_diff_reason()} share=\{sp_share(parts)} tally_len=\{d.scratch.move_tally.x.length()} tally_all=\{d.scratch.move_tally.all} tally_win=\{d.scratch.move_tally.most()}")
+  }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == 48, "expected (0, 48), got (\{sh.dx_px}, \{sh.dy_px})")
+  debug_assert(!sp_whole(parts), "expected partial redraw with shift")
+}

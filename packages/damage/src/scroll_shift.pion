@@ -1282,13 +1282,17 @@ fn band_area(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Double {
 }
 
 /// Whether unit `j` of `a` (`old`: of the kept frame) drawn under a list can be kept out of its shift by trimming the
-/// shift's clip clear of it: a box, glyph, line or path unturned, or a header whose groups are all known, unturned and
-/// of a reach that can be told, with no glass or layer in them. Glass, lenses, layers, gradients and projected quads
-/// read or spread past what can be told: never.
+/// shift's clip clear of it: a box, glyph, line or path unturned, an unturned vector tile (kind 11) that does not read
+/// what is under it (slot 23 >= 0, failing closed on negative values and NaN), or a header whose groups are all
+/// known, unturned and of a reach that can be told, with no glass or layer in them. Glass, lenses, layers, gradients
+/// and projected quads read or spread past what can be told: never.
 fn Damage::underlay_trimmable(self : Damage, a : FixedArray[Float], j : Int, old : Bool) -> Bool {
   let kind = kind_at(a, j)
   if kind == 0 || kind == 1 || kind == 2 || kind == 4 {
     return a[j * inst_size + 32] == f0
+  }
+  if kind == 11 {
+    return a[j * inst_size + 32] == f0 && a[j * inst_size + 23] >= f0
   }
   if kind == 13 {
     return self.groups_pass(a[j * inst_size + 12].to_int(), span_of(a, j), old, 0, GroupCheck::Underlay)

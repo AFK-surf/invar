@@ -124,17 +124,42 @@ fn place_delta_fits(was : Float, now : Float, error : Double, error_f32 : Double
 
 let px_apart : Int = 32768
 
+/// Hash an `(x, y)` move key into a power-of-two table bucket.
+fn move_tally_bucket(key : Int64, mask : Int) -> Int {
+  let h = (key ^ (key >> 31)).to_int()
+  (h ^ (h >> 16)) & mask
+}
+
+let move_tally_ht_init : Int = 64
+let move_tally_stamp_max : Int = 0x7FFFFFFE
+
 /// The moves said and how often, those that stay first.
 struct MoveTally {
   x : Array[Int]
   y : Array[Int]
   votes : Array[Int]
+  mut ht_keys : FixedArray[Int64]
+  mut ht_vals : FixedArray[Int]
+  mut ht_gen : FixedArray[Int]
+  mut ht_stamp : Int
+  mut ht_mask : Int
   mut all : Int
   mut last : Int
 }
 
 fn MoveTally::new() -> MoveTally {
-  MoveTally::{ x: [], y: [], votes: [], all: 0, last: 0 }
+  MoveTally::{
+    x: [],
+    y: [],
+    votes: [],
+    ht_keys: FixedArray::make(move_tally_ht_init, 0L),
+    ht_vals: FixedArray::make(move_tally_ht_init, 0),
+    ht_gen: FixedArray::make(move_tally_ht_init, 0),
+    ht_stamp: 0,
+    ht_mask: move_tally_ht_init - 1,
+    all: 0,
+    last: 0,
+  }
 }
 
 fn MoveTally::begin(self : MoveTally) -> Unit {
@@ -144,33 +169,84 @@ fn MoveTally::begin(self : MoveTally) -> Unit {
   self.x.push(0)
   self.y.push(0)
   self.votes.push(0)
+  if self.ht_stamp >= move_tally_stamp_max {
+    for s in 0..<self.ht_gen.length() {
+      self.ht_gen[s] = 0
+    }
+    self.ht_stamp = 1
+  } else {
+    self.ht_stamp += 1
+  }
   self.all = 0
   self.last = 0
 }
 
-/// `n` say `x`, `y`: which move it is, -1 where none (not by whole pixels, or past thirty-one others).
+fn MoveTally::ht_grow(self : MoveTally, new_cap : Int) -> Unit {
+  let keys = FixedArray::make(new_cap, 0L)
+  let vals = FixedArray::make(new_cap, 0)
+  let gen = FixedArray::make(new_cap, 0)
+  let mask = new_cap - 1
+  let stamp = 1
+  for i in 1..<self.x.length() {
+    let key = two_ints(self.x[i], self.y[i])
+    let mut at = move_tally_bucket(key, mask)
+    while gen[at] == stamp {
+      at = (at + 1) & mask
+    }
+    gen[at] = stamp
+    keys[at] = key
+    vals[at] = i
+  }
+  self.ht_keys = keys
+  self.ht_vals = vals
+  self.ht_gen = gen
+  self.ht_stamp = stamp
+  self.ht_mask = mask
+}
+
+/// `n` say `x`, `y`: which move it is, -1 where none (not by whole pixels).
 fn MoveTally::say(self : MoveTally, x : Int, y : Int, n : Int) -> Int {
   self.all += n
   if x == px_apart || y == px_apart {
     return -1
   }
-  let mut c = self.last
-  if self.x[c] != x || self.y[c] != y {
-    c = 0
-    while c < self.x.length() && (self.x[c] != x || self.y[c] != y) {
-      c += 1
-    }
-    if c == 32 {
-      return -1
-    }
-    if c == self.x.length() {
-      self.x.push(x)
-      self.y.push(y)
-      self.votes.push(0)
-    }
-    self.last = c
+  let last = self.last
+  if self.x[last] == x && self.y[last] == y {
+    self.votes[last] += n
+    return last
   }
-  self.votes[c] += n
+  if x == 0 && y == 0 {
+    self.votes[0] += n
+    self.last = 0
+    return 0
+  }
+  let key = two_ints(x, y)
+  let mask = self.ht_mask
+  let stamp = self.ht_stamp
+  let mut at = move_tally_bucket(key, mask)
+  while self.ht_gen[at] == stamp {
+    if self.ht_keys[at] == key {
+      let idx = self.ht_vals[at]
+      if self.x[idx] == x && self.y[idx] == y {
+        self.votes[idx] += n
+        self.last = idx
+        return idx
+      }
+    }
+    at = (at + 1) & mask
+  }
+  let c = self.x.length()
+  self.x.push(x)
+  self.y.push(y)
+  self.votes.push(n)
+  if self.x.length() * 2 >= self.ht_keys.length() {
+    self.ht_grow(self.ht_keys.length() * 2)
+  } else {
+    self.ht_gen[at] = stamp
+    self.ht_keys[at] = key
+    self.ht_vals[at] = c
+  }
+  self.last = c
   c
 }
 
